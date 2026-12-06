@@ -5,6 +5,7 @@ import CoreGraphics
 protocol ShapePlacementMaskOptimizing: PlacementMask {
   func shapePlacementMaskValidationResult(
     collisionTransform: CollisionTransform,
+    transformBasis: CollisionTransformBasis,
     polygons: [CollisionPolygon],
     mode: ShapePlacementMaskConstraint.Mode,
     centerAlreadyValidated: Bool,
@@ -51,14 +52,17 @@ enum ShapePlacementMaskConstraint {
   static func validationResult(
     _ alphaMask: any PlacementMask,
     collisionTransform: CollisionTransform,
+    transformBasis: CollisionTransformBasis? = nil,
     polygons: [CollisionPolygon],
     mode: Mode,
     centerAlreadyValidated: Bool = false,
     boundingRadius: CGFloat = 0,
   ) -> ValidationResult {
+    let basis = transformBasis ?? CollisionTransformBasis(transform: collisionTransform)
     if let optimizedMask = alphaMask as? any ShapePlacementMaskOptimizing {
       return optimizedMask.shapePlacementMaskValidationResult(
         collisionTransform: collisionTransform,
+        transformBasis: basis,
         polygons: polygons,
         mode: mode,
         centerAlreadyValidated: centerAlreadyValidated,
@@ -69,6 +73,7 @@ enum ShapePlacementMaskConstraint {
     return validationResult(
       contains: PlacementMaskContainment.containsFunction(for: alphaMask),
       collisionTransform: collisionTransform,
+      transformBasis: basis,
       polygons: polygons,
       mode: mode,
       centerAlreadyValidated: centerAlreadyValidated,
@@ -96,6 +101,7 @@ enum ShapePlacementMaskConstraint {
   static func validationResult(
     contains: (CGPoint) -> Bool,
     collisionTransform: CollisionTransform,
+    transformBasis: CollisionTransformBasis? = nil,
     polygons: [CollisionPolygon],
     mode: Mode,
     centerAlreadyValidated: Bool = false,
@@ -106,9 +112,10 @@ enum ShapePlacementMaskConstraint {
     guard mode == .sampledCollisionGeometry else { return .accepted }
     guard polygons.isEmpty == false else { return .accepted }
 
+    let basis = transformBasis ?? CollisionTransformBasis(transform: collisionTransform)
     for polygon in polygons {
       for point in polygon.localMaskSamplePoints {
-        if contains(CollisionMath.applyTransform(point, using: collisionTransform)) == false {
+        if contains(basis.apply(to: point)) == false {
           return .rejectedAtSampledGeometry
         }
       }
@@ -140,6 +147,7 @@ enum ShapePlacementMaskConstraint {
 extension MosaicShapeMask: ShapePlacementMaskOptimizing {
   func shapePlacementMaskValidationResult(
     collisionTransform: CollisionTransform,
+    transformBasis: CollisionTransformBasis,
     polygons: [CollisionPolygon],
     mode: ShapePlacementMaskConstraint.Mode,
     centerAlreadyValidated: Bool,
@@ -152,7 +160,7 @@ extension MosaicShapeMask: ShapePlacementMaskOptimizing {
     guard polygons.isEmpty == false else { return .accepted }
 
     if fitsInsideExactShape(
-      collisionTransform: collisionTransform,
+      transformBasis: transformBasis,
       polygons: polygons,
       boundingRadius: boundingRadius,
     ) == false {
@@ -163,15 +171,15 @@ extension MosaicShapeMask: ShapePlacementMaskOptimizing {
   }
 
   private func fitsInsideExactShape(
-    collisionTransform: CollisionTransform,
+    transformBasis: CollisionTransformBasis,
     polygons: [CollisionPolygon],
     boundingRadius: CGFloat,
   ) -> Bool {
     if let exactShape {
       switch exactShape {
       case let .circle(circle):
-        let centerDeltaX = collisionTransform.position.x - circle.center.x
-        let centerDeltaY = collisionTransform.position.y - circle.center.y
+        let centerDeltaX = transformBasis.position.x - circle.center.x
+        let centerDeltaY = transformBasis.position.y - circle.center.y
         let centerDistanceSquared = centerDeltaX * centerDeltaX + centerDeltaY * centerDeltaY
         let paddedBoundingRadius = max(0, boundingRadius)
         let maximumInsideDistance = circle.radius - paddedBoundingRadius
@@ -189,7 +197,7 @@ extension MosaicShapeMask: ShapePlacementMaskOptimizing {
         let radiusSquared = circle.radius * circle.radius
         for polygon in polygons {
           for point in polygon.localMaskSamplePoints {
-            let transformedPoint = CollisionMath.applyTransform(point, using: collisionTransform)
+            let transformedPoint = transformBasis.apply(to: point)
             let deltaX = transformedPoint.x - circle.center.x
             let deltaY = transformedPoint.y - circle.center.y
             if deltaX * deltaX + deltaY * deltaY > radiusSquared {
@@ -202,8 +210,8 @@ extension MosaicShapeMask: ShapePlacementMaskOptimizing {
       case let .rectangle(rectangle):
         let expandedHalfWidth = rectangle.halfWidth + max(0, boundingRadius)
         let expandedHalfHeight = rectangle.halfHeight + max(0, boundingRadius)
-        let deltaX = collisionTransform.position.x - rectangle.position.x
-        let deltaY = collisionTransform.position.y - rectangle.position.y
+        let deltaX = transformBasis.position.x - rectangle.position.x
+        let deltaY = transformBasis.position.y - rectangle.position.y
         let localX = (deltaX * rectangle.cosineRotation + deltaY * rectangle.sineRotation) * rectangle.inverseScale
         let localY = (-deltaX * rectangle.sineRotation + deltaY * rectangle.cosineRotation) * rectangle.inverseScale
         let epsilon: CGFloat = 0.000_1
@@ -215,7 +223,7 @@ extension MosaicShapeMask: ShapePlacementMaskOptimizing {
         for polygon in polygons {
           for point in polygon.localMaskSamplePoints {
             if containsRectanglePoint(
-              CollisionMath.applyTransform(point, using: collisionTransform),
+              transformBasis.apply(to: point),
               rectangle: rectangle,
             ) == false {
               return false
@@ -228,7 +236,7 @@ extension MosaicShapeMask: ShapePlacementMaskOptimizing {
 
     for polygon in polygons {
       for point in polygon.localMaskSamplePoints {
-        if contains(CollisionMath.applyTransform(point, using: collisionTransform)) == false {
+        if contains(transformBasis.apply(to: point)) == false {
           return false
         }
       }

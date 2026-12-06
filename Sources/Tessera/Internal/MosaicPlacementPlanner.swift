@@ -54,6 +54,12 @@ struct MosaicPlacementPlanner {
       resolvedRegion: resolvedRegion,
       baseAllowedMask: maskPreparation.baseAllowedMask,
     )
+    let additionalLayers = placeAdditionalLayers(
+      edgeBehavior: edgeBehavior,
+      resolvedRegion: resolvedRegion,
+      baseAllowedMask: maskPreparation.baseAllowedMask,
+      basePlacedDescriptors: basePlacement.rawPlacements,
+    )
 
     let requestKey = makeRequestKey()
     let fingerprint = TesseraFingerprint(
@@ -74,6 +80,7 @@ struct MosaicPlacementPlanner {
         baseSymbols: basePlacement.symbols,
         basePlacements: basePlacement.placements,
         baseOffset: inputs.pattern.offset,
+        additionalLayers: additionalLayers,
         mosaics: mosaicPlacements.layers,
         pinnedSymbols: inputs.pinnedSymbols,
         resolvedRegion: resolvedRegion,
@@ -413,7 +420,7 @@ private extension MosaicPlacementPlanner {
               alphaMask: placementMask,
             )
             let placementDiagnostics = ShapePlacementCollision.Diagnostics()
-            if case .grid = resolved.placement, gridPlacementBounds == nil {
+            if isStructuredGridPlacement(resolved.placement), gridPlacementBounds == nil {
               let snapshotLayer = makeSnapshotMosaicLayer(
                 mosaic: mosaic,
                 symbols: resolved.symbols,
@@ -504,6 +511,9 @@ private extension MosaicPlacementPlanner {
         position: $0.position,
         rotationRadians: $0.rotationRadians,
         scale: $0.scale,
+        scaleX: $0.scaleX,
+        scaleY: $0.scaleY,
+        opacity: $0.opacity,
         clipRect: $0.clipRect,
       )
     }
@@ -531,6 +541,7 @@ private extension MosaicPlacementPlanner {
   ) -> (
     symbols: [Symbol],
     placements: [SnapshotPlacementDescriptor],
+    rawPlacements: [ShapePlacementEngine.PlacedSymbolDescriptor],
     diagnostics: SnapshotPerformanceDiagnostics.Layer,
   ) {
     let seededPlacement = apply(seed: inputs.resolvedSeed, to: inputs.pattern.placement)
@@ -574,6 +585,9 @@ private extension MosaicPlacementPlanner {
         position: $0.position,
         rotationRadians: $0.rotationRadians,
         scale: $0.scale,
+        scaleX: $0.scaleX,
+        scaleY: $0.scaleY,
+        opacity: $0.opacity,
         clipRect: $0.clipRect,
       )
     }
@@ -585,12 +599,127 @@ private extension MosaicPlacementPlanner {
     return (
       symbols: resolved.symbols,
       placements: normalizedPlacements,
+      rawPlacements: placed,
       diagnostics: SnapshotPerformanceDiagnostics.Layer(
         id: nil,
         maskPreparationDurationSeconds: nil,
         placement: placementDiagnostics.summary(),
       ),
     )
+  }
+
+  /// Places composable additional layers in declaration order, optionally feeding earlier placements as obstacles.
+  func placeAdditionalLayers(
+    edgeBehavior: TesseraEdgeBehavior,
+    resolvedRegion: TesseraResolvedPolygonRegion?,
+    baseAllowedMask: (any PlacementMask)?,
+    basePlacedDescriptors: [ShapePlacementEngine.PlacedSymbolDescriptor],
+  ) -> [SnapshotPatternLayer] {
+    guard inputs.pattern.additionalLayers.isEmpty == false else { return [] }
+
+    let basePinned = makePinnedSymbolDescriptors(
+      for: inputs.resolvedSize,
+      pinnedSymbols: inputs.pinnedSymbols,
+      region: resolvedRegion,
+      alphaMask: baseAllowedMask,
+    )
+    var accumulatedObstacles: [ShapePlacementEngine.PinnedSymbolDescriptor] = basePlacedDescriptors.map { descriptor in
+      ShapePlacementEngine.PinnedSymbolDescriptor(
+        id: descriptor.renderSymbolId,
+        position: descriptor.position,
+        rotationRadians: descriptor.rotationRadians,
+        scale: descriptor.scale,
+        collisionShape: descriptor.collisionShape,
+      )
+    }
+
+    var resolvedLayers: [SnapshotPatternLayer] = []
+    resolvedLayers.reserveCapacity(inputs.pattern.additionalLayers.count)
+
+    for (index, layer) in inputs.pattern.additionalLayers.enumerated() {
+      let layerSeed = derivedLayerSeed(baseSeed: inputs.resolvedSeed, index: index)
+      let seededPlacement = apply(seed: layerSeed, to: layer.placement)
+      let resolved = TesseraPlacementResolver.resolve(
+        symbols: layer.symbols,
+        placement: seededPlacement,
+      )
+      guard resolved.symbols.isEmpty == false else { continue }
+
+      let symbolDescriptors = ShapePlacementEngine.makeSymbolDescriptors(
+        from: resolved.symbols,
+        placement: resolved.placement,
+      )
+      let layerPinned: [ShapePlacementEngine.PinnedSymbolDescriptor] = switch layer.interaction {
+      case .independent:
+        basePinned
+      case .avoidPreviousLayers:
+        basePinned + accumulatedObstacles
+      }
+
+      var generator = SeededGenerator(seed: seed(for: resolved.placement))
+      let placed = ShapePlacementEngine.placeSymbolDescriptors(
+        in: inputs.resolvedSize,
+        symbolDescriptors: symbolDescriptors,
+        pinnedSymbolDescriptors: layerPinned,
+        edgeBehavior: edgeBehavior,
+        placement: resolved.placement,
+        region: resolvedRegion,
+        alphaMask: baseAllowedMask,
+        randomGenerator: &generator,
+      )
+
+      accumulatedObstacles.append(contentsOf: placed.map { descriptor in
+        ShapePlacementEngine.PinnedSymbolDescriptor(
+          id: descriptor.renderSymbolId,
+          position: descriptor.position,
+          rotationRadians: descriptor.rotationRadians,
+          scale: descriptor.scale,
+          collisionShape: descriptor.collisionShape,
+        )
+      })
+
+      let metadataBySymbolID = resolved.symbols.renderOrderMetadataBySymbolID
+      let snapshotPlacements: [SnapshotPlacementDescriptor] = placed.map {
+        let metadata = metadataBySymbolID[$0.symbolId]
+        return SnapshotPlacementDescriptor(
+          symbolId: $0.symbolId,
+          renderSymbolId: $0.renderSymbolId,
+          zIndex: metadata?.zIndex ?? 0,
+          sourceOrder: metadata?.sourceOrder ?? Int.max,
+          position: $0.position,
+          rotationRadians: $0.rotationRadians,
+          scale: $0.scale,
+          scaleX: $0.scaleX,
+          scaleY: $0.scaleY,
+          opacity: $0.opacity,
+          clipRect: $0.clipRect,
+        )
+      }
+      let normalizedPlacements = ShapePlacementOrdering.normalized(
+        snapshotPlacements,
+        metadataBySymbolID: metadataBySymbolID,
+      )
+
+      resolvedLayers.append(
+        SnapshotPatternLayer(
+          id: layer.id,
+          symbols: resolved.symbols,
+          placements: normalizedPlacements,
+          offset: layer.offset,
+          opacity: layer.opacity,
+          zIndex: layer.zIndex,
+        ),
+      )
+    }
+
+    return resolvedLayers
+  }
+
+  func derivedLayerSeed(baseSeed: UInt64, index: Int) -> UInt64 {
+    var seed = baseSeed ^ 0x94D0_49BB_1331_11EB
+    seed ^= UInt64(truncatingIfNeeded: index + 1) &* 0xBF58_476D_1CE4_E5B9
+    seed ^= seed >> 31
+    return seed
   }
 
   /// Builds fingerprint input data for the current computation request.
@@ -678,14 +807,23 @@ private extension MosaicPlacementPlanner {
     }
   }
 
-  /// Resolves canvas-space bounds for grid placement inside a mosaic mask.
+  /// Resolves canvas-space bounds for grid or lattice placement inside a mosaic mask.
   func gridPlacementBounds(
     for placement: PlacementModel,
     alphaMask: (any PlacementMask)?,
   ) -> CGRect? {
-    guard case .grid = placement else { return nil }
+    guard isStructuredGridPlacement(placement) else { return nil }
 
     return alphaMask?.filledBounds()
+  }
+
+  func isStructuredGridPlacement(_ placement: PlacementModel) -> Bool {
+    switch placement {
+    case .grid, .lattice:
+      true
+    case .organic:
+      false
+    }
   }
 
   /// Applies a deterministic seed to public placement options.
@@ -697,6 +835,9 @@ private extension MosaicPlacementPlanner {
     case var .grid(options):
       options.seed = seed
       return .grid(options)
+    case var .lattice(options):
+      options.seed = seed
+      return .lattice(options)
     }
   }
 
@@ -707,6 +848,8 @@ private extension MosaicPlacementPlanner {
       organicPlacement.seed
     case let .grid(gridPlacement):
       gridPlacement.seed
+    case let .lattice(latticePlacement):
+      latticePlacement.seed
     }
   }
 
@@ -722,6 +865,7 @@ private extension MosaicPlacementPlanner {
 private extension MosaicPlacementPlanner.MosaicPlacementMask {
   func shapePlacementMaskValidationResult(
     collisionTransform: CollisionTransform,
+    transformBasis: CollisionTransformBasis,
     polygons: [CollisionPolygon],
     mode: ShapePlacementMaskConstraint.Mode,
     centerAlreadyValidated: Bool,
@@ -729,6 +873,7 @@ private extension MosaicPlacementPlanner.MosaicPlacementMask {
   ) -> ShapePlacementMaskConstraint.ValidationResult {
     let shapeValidation = shapeMask.shapePlacementMaskValidationResult(
       collisionTransform: collisionTransform,
+      transformBasis: transformBasis,
       polygons: polygons,
       mode: mode,
       centerAlreadyValidated: centerAlreadyValidated,
@@ -740,6 +885,7 @@ private extension MosaicPlacementPlanner.MosaicPlacementMask {
     return ShapePlacementMaskConstraint.validationResult(
       globalMask,
       collisionTransform: collisionTransform,
+      transformBasis: transformBasis,
       polygons: polygons,
       mode: mode,
       centerAlreadyValidated: centerAlreadyValidated,
@@ -770,6 +916,17 @@ enum TesseraFingerprintBuilder {
     combine(placement: pattern.placement, into: &hasher)
     hasher.combineSequence(pattern.mosaics) { hasher, mosaic in
       combine(mosaic: mosaic, into: &hasher)
+    }
+    hasher.combineSequence(pattern.additionalLayers) { hasher, layer in
+      hasher.combine(layer.id)
+      hasher.combine(layer.offset)
+      hasher.combine(layer.opacity)
+      hasher.combine(layer.zIndex)
+      hasher.combine(layer.interaction == .avoidPreviousLayers)
+      hasher.combineSequence(layer.symbols) { hasher, symbol in
+        combine(symbol: symbol, into: &hasher)
+      }
+      combine(placement: layer.placement, into: &hasher)
     }
   }
 
@@ -903,6 +1060,7 @@ enum TesseraFingerprintBuilder {
       hasher.combine(organic.baseScaleRange.upperBound)
       hasher.combine(organic.maximumSymbolCount)
       combine(organicFillStrategy: organic.fillStrategy, into: &hasher)
+      hasher.combine(organic.relaxationIterations)
       hasher.combine(organic.showsCollisionOverlay)
     case let .grid(grid):
       hasher.combine(1)
@@ -950,6 +1108,146 @@ enum TesseraFingerprintBuilder {
           }
         }
       }
+    case let .lattice(lattice):
+      hasher.combine(2)
+      combine(latticeGeometry: lattice.geometry, into: &hasher)
+      combine(gridSizing: lattice.sizing, into: &hasher)
+      hasher.combine(lattice.symmetry.rawValue)
+      hasher.combine(lattice.symmetrySpread)
+      hasher.combine(lattice.symmetryScale)
+      combine(latticeRotation: lattice.rotation, into: &hasher)
+      combine(latticeFlip: lattice.flip, into: &hasher)
+      combine(latticeSymbolOrder: lattice.symbolOrder, into: &hasher)
+      combine(latticeSubdivision: lattice.subdivision, into: &hasher)
+      hasher.combine(lattice.seed)
+      hasher.combineSequence(lattice.symbolPhases.keys.sorted(by: { $0.uuidString < $1.uuidString })) { hasher, id in
+        hasher.combine(id)
+        if let phase = lattice.symbolPhases[id] {
+          hasher.combine(phase.x)
+          hasher.combine(phase.y)
+        }
+      }
+      combine(steeringField: lattice.steering.scaleMultiplier, into: &hasher)
+      combine(steeringField: lattice.steering.rotationMultiplier, into: &hasher)
+      combine(steeringField: lattice.steering.rotationOffsetDegrees, into: &hasher)
+      combine(steeringField: lattice.steering.opacityMultiplier, into: &hasher)
+    }
+  }
+
+  private static func combine(latticeGeometry: LatticeGeometry, into hasher: inout DeterministicHasher) {
+    switch latticeGeometry {
+    case .square:
+      hasher.combine(0)
+    case let .brick(shift):
+      hasher.combine(1)
+      hasher.combine(shift)
+    case let .halfDrop(shift):
+      hasher.combine(2)
+      hasher.combine(shift)
+    case .diamond:
+      hasher.combine(3)
+    case .hexagonal:
+      hasher.combine(4)
+    case .triangular:
+      hasher.combine(5)
+    case .herringbone:
+      hasher.combine(6)
+    case .basketweave:
+      hasher.combine(7)
+    case let .custom(basisU, basisV):
+      hasher.combine(8)
+      hasher.combine(basisU.dx)
+      hasher.combine(basisU.dy)
+      hasher.combine(basisV.dx)
+      hasher.combine(basisV.dy)
+    }
+  }
+
+  private static func combine(latticeRotation: LatticeRotationRule, into hasher: inout DeterministicHasher) {
+    switch latticeRotation {
+    case .symbolDefault:
+      hasher.combine(0)
+    case let .fixed(angle):
+      hasher.combine(1)
+      hasher.combine(angle.radians)
+    case let .discrete(angles):
+      hasher.combine(2)
+      hasher.combineSequence(angles) { hasher, angle in
+        hasher.combine(angle.radians)
+      }
+    case let .stepped(step):
+      hasher.combine(3)
+      hasher.combine(step.radians)
+    case let .checkerboard(even, odd):
+      hasher.combine(4)
+      hasher.combine(even.radians)
+      hasher.combine(odd.radians)
+    case let .rowAlternating(even, odd):
+      hasher.combine(5)
+      hasher.combine(even.radians)
+      hasher.combine(odd.radians)
+    case let .columnAlternating(even, odd):
+      hasher.combine(6)
+      hasher.combine(even.radians)
+      hasher.combine(odd.radians)
+    case let .alignToField(offset):
+      hasher.combine(7)
+      hasher.combine(offset.radians)
+    }
+  }
+
+  private static func combine(latticeFlip: LatticeFlipRule, into hasher: inout DeterministicHasher) {
+    switch latticeFlip {
+    case .none:
+      hasher.combine(0)
+    case .alternateColumns:
+      hasher.combine(1)
+    case .alternateRows:
+      hasher.combine(2)
+    case .checkerboard:
+      hasher.combine(3)
+    case let .random(horizontal, vertical):
+      hasher.combine(4)
+      hasher.combine(horizontal)
+      hasher.combine(vertical)
+    }
+  }
+
+  private static func combine(latticeSymbolOrder: LatticeSymbolOrder, into hasher: inout DeterministicHasher) {
+    switch latticeSymbolOrder {
+    case .rowMajor:
+      hasher.combine(0)
+    case .columnMajor:
+      hasher.combine(1)
+    case .diagonal:
+      hasher.combine(2)
+    case .checkerboard:
+      hasher.combine(3)
+    case .snake:
+      hasher.combine(4)
+    case .shuffle:
+      hasher.combine(5)
+    case .randomWeightedPerCell:
+      hasher.combine(6)
+    case let .matrix(rows):
+      hasher.combine(7)
+      hasher.combineSequence(rows) { hasher, row in
+        hasher.combineSequence(row) { hasher, value in
+          hasher.combine(value)
+        }
+      }
+    }
+  }
+
+  private static func combine(latticeSubdivision: LatticeSubdivision, into hasher: inout DeterministicHasher) {
+    switch latticeSubdivision {
+    case .none:
+      hasher.combine(0)
+    case let .quadtree(probability, maxDepth, scaleSymbols):
+      hasher.combine(1)
+      hasher.combine(probability)
+      hasher.combine(maxDepth)
+      hasher.combine(scaleSymbols)
     }
   }
 
@@ -962,6 +1260,8 @@ enum TesseraFingerprintBuilder {
       hasher.combine(0)
     case .dense:
       hasher.combine(1)
+    case .blueNoise:
+      hasher.combine(2)
     }
   }
 
@@ -1056,6 +1356,20 @@ enum TesseraFingerprintBuilder {
         hasher.combine(1)
         hasher.combine(fraction)
       }
+    case let .wave(frequencyX, frequencyY, phase):
+      hasher.combine(2)
+      hasher.combine(frequencyX)
+      hasher.combine(frequencyY)
+      hasher.combine(phase)
+    case let .checker(columns, rows):
+      hasher.combine(3)
+      hasher.combine(columns)
+      hasher.combine(rows)
+    case let .seamlessNoise(frequency, seed, octaves):
+      hasher.combine(4)
+      hasher.combine(frequency)
+      hasher.combine(seed)
+      hasher.combine(octaves)
     }
     switch steeringField.easing {
     case .linear:

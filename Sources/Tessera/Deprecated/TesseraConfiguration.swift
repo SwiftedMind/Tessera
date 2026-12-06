@@ -56,6 +56,8 @@ extension TesseraConfiguration {
       organicPlacement.seed
     case let .grid(gridPlacement):
       gridPlacement.seed
+    case let .lattice(latticePlacement):
+      latticePlacement.seed
     }
   }
 

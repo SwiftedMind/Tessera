@@ -1,19 +1,28 @@
-## [Unreleased]
+## [5.0.0]
 
 ### Added
-- **Dense Organic Placement**: Added `TesseraPlacement.OrganicFillStrategy.dense` for richer organic fills that score
-  multiple candidates, bias from larger motifs toward smaller fillers, and recover missed spots with compact symbols.
-- **Dense Fill Examples**: ExampleApp now includes dense organic demos, including a side-by-side comparison with the
-  original rejection strategy.
-- **Per-Symbol Draw Order**: `TesseraSymbol` / `Symbol` now include `zIndex`, so lower values render behind higher values for deterministic generated-symbol overlap behavior.
-- **Pinned Symbol Draw Order**: `TesseraPinnedSymbol` / `PinnedSymbol` now include `zIndex`, so pinned symbols can be ordered against other pinned symbols and generated symbols.
+- **Generalized Lattice Placement**: Added `TesseraPlacement.lattice(...)` with `LatticeGeometry` (`.square`, `.brick`, `.halfDrop`, `.diamond`, `.hexagonal`, `.triangular`, `.herringbone`, `.basketweave`, `.custom`), all 17 `WallpaperSymmetry` crystallographic groups (`p1`–`p6m` with design aliases), `LatticeRotationRule` (including `.discrete`, `.quarterTurns`, `.halfTurns`, `.sixthTurns`, `.stepped`, `.checkerboard`, `.rowAlternating`, `.columnAlternating`, and `.alignToField`), `LatticeFlipRule`, `LatticeSubdivision.quadtree`, `LatticeSymbolOrder` (including `.matrix([[Int]])`), and `LatticeSteering` with per-instance `opacityMultiplier`.
+- **Seamless Periodic Steering Fields**: Added `.wave`, `.checker`, and `.seamlessNoise` (4D-torus periodic fractal noise) to `TesseraPlacement.SteeringField.Shape`, ensuring zero-seam continuity across repeating tile boundaries and enabling flow-aligned symbol orientation.
+- **Multi-Layer Pattern Composition**: Added `PatternLayer` (`Pattern.additionalLayers` and `Pattern(layers:)`) with `.independent` and `.avoidPreviousLayers` cross-layer collision interaction for hero + filler or multi-family compositions.
+- **Blue-Noise & Relaxed Organic Packing**: Added `TesseraPlacement.OrganicFillStrategy.blueNoise` (Bridson advancing-front annulus sampling) and `relaxationIterations` (toroidal repulsion relaxation) for evenly spaced, low-discrepancy organic fills.
+- **Dense Organic Placement**: Added `TesseraPlacement.OrganicFillStrategy.dense` for richer organic fills that score multiple candidates, bias from larger motifs toward smaller fillers, and recover missed spots with compact symbols.
+- **Fixed-Cell Grid Sizing & Subgrid Clipping**: Added fixed-cell grid sizing and subgrid bounds clipping for deterministic local subgrid layouts.
+- **Per-Symbol & Pinned Draw Order**: `TesseraSymbol` / `Symbol` and `TesseraPinnedSymbol` / `PinnedSymbol` now include `zIndex`, so lower values render behind higher values for deterministic overlap ordering.
+- **Example App Showcases**: Added 8 new interactive demos in `ExampleApp` covering lattice geometries, all 17 wallpaper symmetries, Truchet / Bauhaus tiles, quadtree subdivisions, seamless wave/noise flow fields, blue-noise relaxed packing, and multi-layer hero + filler compositions, alongside dense organic comparisons.
+
+### Performance
+- **Collision & Geometry Fast Paths**: Precomputed world-space collision geometry, shared trig basis caching, Hertel-Mehlhorn convex polygon merging after ear-clipping, antiparallel SAT axis deduplication, and analytic `circle × OBB`, `OBB × OBB`, and `circle × convex polygon` fast paths.
+- **Multi-Cell Spatial Grid & Clearance Field**: Replaced single-cell spatial hashing with a multi-cell intrusive spatial grid (with pinned symbols isolated so large motifs never degrade grid resolution) and a coarse clearance field with exact Felzenszwalb-Huttenlocher Euclidean Distance Transform (EDT) for alpha-mask placement.
+- **Rendering & Mask Optimizations**: Switched `TesseraAlphaMask` to 1-byte `.alphaOnly` storage (4× less memory), fixed an empty-cell broad-phase fallback in `MosaicShapeMask`, hoisted grid steering evaluators, cached resolved SwiftUI symbols per descriptor, and added 3×3 wrap-offset visibility culling in `SnapshotRenderViews`.
+- **Measured Speedups (`-O` Benchmarks)**: Up to **11.0× faster** on dense wrapping tiles (`155.5 ms → 14.2 ms`, +40.6% placed symbols), **9.5× faster** on dense concave polygons (`132.8 ms → 14.0 ms`, +11.7% symbols), **2.4× faster** on contained alpha-mask mosaics (`50.8 ms → 21.6 ms`, +17.2% symbols), and **2.7× faster** on wallpaper + pinned logo layouts (`8.7 ms → 3.2 ms`).
 
 ### Changed
 - **Deterministic Overlap Ordering**: Canvas rendering and snapshot rendering now normalize generated symbol draw order by `zIndex`, then source symbol order, then placement sequence. Pinned symbols share the same `zIndex` system, and equal values still keep pinned symbols above generated symbols.
 - **Snapshot Mosaic Layering Policy**: Snapshot renders that include mosaics keep pinned symbols in a final overlay layer, so pinned symbols still draw above mosaic content instead of participating in one global mosaic/base/pinned sort.
 
-### Removed
-- **Legacy Canvas API**: Removed `TesseraCanvas`, `TesseraTiledCanvas`, placement-snapshot exports, and the old sync `renderPNG` / `renderPDF` entry points. Use `Tessera.export(...)`, `TesseraRenderer`, and `TesseraSnapshotView` instead.
+### Breaking Changes
+- **Legacy Canvas API Removed**: Removed `TesseraCanvas`, `TesseraTiledCanvas`, placement-snapshot exports, and the old sync `renderPNG` / `renderPDF` entry points. Use `Tessera.export(...)`, `TesseraRenderer`, and `TesseraSnapshotView` instead.
+- **New Enum Cases**: Exhaustive `switch` statements over `TesseraPlacement`, `PlacementModel`, `TesseraPlacement.OrganicFillStrategy`, and `TesseraPlacement.SteeringField.Shape` must handle the new `.lattice`, `.blueNoise`, `.wave`, `.checker`, and `.seamlessNoise` cases.
 
 ## [4.0.1]
 

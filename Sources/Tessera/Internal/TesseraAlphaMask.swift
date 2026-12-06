@@ -279,40 +279,22 @@ enum TesseraAlphaMaskRenderer {
     let width = max(Int(pixelSize.width), 1)
     let height = max(Int(pixelSize.height), 1)
 
-    let bytesPerPixel = 4
-    let bytesPerRow = width * bytesPerPixel
-    var pixelBytes = [UInt8](repeating: 0, count: height * bytesPerRow)
-
-    guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return [] }
-
-    let bitmapInfo = CGBitmapInfo.byteOrder32Big
-      .union(CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue))
+    // Render directly into an 8-bit alpha-only buffer (4x less memory and zero RGBA extraction loop).
+    var alphaBytes = [UInt8](repeating: 0, count: width * height)
     guard let context = CGContext(
-      data: &pixelBytes,
+      data: &alphaBytes,
       width: width,
       height: height,
       bitsPerComponent: 8,
-      bytesPerRow: bytesPerRow,
-      space: colorSpace,
-      bitmapInfo: bitmapInfo.rawValue,
+      bytesPerRow: width,
+      space: CGColorSpaceCreateDeviceGray(),
+      bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue,
     ) else {
       return []
     }
 
     context.clear(CGRect(x: 0, y: 0, width: width, height: height))
     context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-
-    var alphaBytes: [UInt8] = []
-    alphaBytes.reserveCapacity(width * height)
-
-    for y in 0..<height {
-      let rowStart = y * bytesPerRow
-      for x in 0..<width {
-        let index = rowStart + x * bytesPerPixel + 3
-        alphaBytes.append(pixelBytes[index])
-      }
-    }
-
     return alphaBytes
   }
 }

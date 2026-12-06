@@ -44,6 +44,12 @@ enum DemoDestination: String, Hashable, Identifiable {
   case gridSubgrids
   case denseOrganic
   case denseOrganicRegion
+  case blueNoiseOrganic
+  case wallpaperSymmetryExplorer
+  case latticeGeometries
+  case multiScaleTruchet
+  case matrixWeaving
+  case multiLayerPattern
   case choiceSymbols
   case choiceIndexSequence
   case polygonRegion
@@ -55,6 +61,8 @@ enum DemoDestination: String, Hashable, Identifiable {
   case organicRotationGradient
   case gridRadialRotation
   case gridRotationGradient
+  case seamlessWaveField
+  case seamlessNoiseFlow
   case collisionShapeEditor
 
   var id: String {

@@ -58,17 +58,15 @@ public struct Tessera: View {
 
   /// Renders Tessera using the current mode and options.
   public var body: some View {
-    Group {
-      switch mode {
-      case let .canvas(size: nil, edgeBehavior: edgeBehavior):
-        GeometryReader { proxy in
-          snapshotBackedContent(
-            resolvedMode: .canvas(size: proxy.size, edgeBehavior: edgeBehavior),
-          )
-        }
-      default:
-        snapshotBackedContent(resolvedMode: mode)
+    switch mode {
+    case let .canvas(size: nil, edgeBehavior: edgeBehavior):
+      GeometryReader { proxy in
+        snapshotBackedContent(
+          resolvedMode: .canvas(size: proxy.size, edgeBehavior: edgeBehavior),
+        )
       }
+    default:
+      snapshotBackedContent(resolvedMode: mode)
     }
   }
 
@@ -268,7 +266,7 @@ private extension Pattern {
     switch placement {
     case let .organic(organicPlacement):
       organicPlacement.showsCollisionOverlay
-    case .grid:
+    case .grid, .lattice:
       false
     }
   }

@@ -40,6 +40,13 @@ enum TesseraPlacementResolver {
         placement: .grid(resolvedGrid.options),
         placementSeed: resolvedGrid.options.seed,
       )
+
+    case let .lattice(options):
+      return (
+        symbols: symbols,
+        placement: .lattice(options),
+        placementSeed: options.seed,
+      )
     }
   }
 }

@@ -72,7 +72,7 @@ struct SnapshotStaticCanvasView: View {
       nil
     }
 
-    let shouldRenderPinnedInBaseLayer = renderModel.mosaics.isEmpty
+    let shouldRenderPinnedInBaseLayer = renderModel.mosaics.isEmpty && renderModel.additionalLayers.isEmpty
 
     let baseLayer = SnapshotPlacementCanvasView(
       symbols: renderModel.baseSymbols.uniqueRenderableLeafSymbols,
@@ -88,6 +88,27 @@ struct SnapshotStaticCanvasView: View {
     )
 
     let layered = baseLayer
+      .overlay {
+        if renderModel.additionalLayers.isEmpty == false {
+          ZStack {
+            ForEach(renderModel.additionalLayers) { layer in
+              SnapshotPlacementCanvasView(
+                symbols: layer.symbols.uniqueRenderableLeafSymbols,
+                placements: layer.placements,
+                size: snapshot.size,
+                edgeBehavior: renderModel.edgeBehavior,
+                offset: layer.offset,
+                clipPath: clipPath,
+                rendersAsynchronously: rendersAsynchronously,
+                showsCollisionShapes: showsCollisionShapes,
+                highlightedSymbolIDs: highlightedSymbolIDs,
+              )
+              .opacity(layer.opacity)
+              .zIndex(layer.zIndex)
+            }
+          }
+        }
+      }
       .background {
         SnapshotMosaicMaskDebugOverlayView(
           mosaics: renderModel.mosaics,
@@ -137,7 +158,7 @@ struct SnapshotStaticCanvasView: View {
         }
       }
       .overlay {
-        if renderModel.mosaics.isEmpty == false, renderModel.pinnedSymbols.isEmpty == false {
+        if shouldRenderPinnedInBaseLayer == false, renderModel.pinnedSymbols.isEmpty == false {
           SnapshotPinnedCanvasView(
             pinnedSymbols: renderModel.pinnedSymbols,
             size: snapshot.size,
@@ -553,13 +574,49 @@ private struct SnapshotPlacementCanvasView: View {
       )
       let offsets = ShapePlacementWrapping.wrapOffsets(for: drawSize, edgeBehavior: edgeBehavior)
 
+      // Resolve each unique SwiftUI symbol once before the draw loop instead of once per placed instance.
+      var resolvedSymbolsByKey: [SnapshotRenderSymbolKey: GraphicsContext.ResolvedSymbol] = [:]
+      resolvedSymbolsByKey.reserveCapacity(symbols.count + pinnedSymbols.count)
+      for symbol in symbols {
+        let key = SnapshotRenderSymbolKey.generated(symbol.id)
+        if let resolved = context.resolveSymbol(id: key) {
+          resolvedSymbolsByKey[key] = resolved
+        }
+      }
+      for pinnedSymbol in pinnedSymbols {
+        let key = SnapshotRenderSymbolKey.pinned(pinnedSymbol.id)
+        if let resolved = context.resolveSymbol(id: key) {
+          resolvedSymbolsByKey[key] = resolved
+        }
+      }
+
       for entry in orderedRenderEntries {
         switch entry {
         case let .generated(placedSymbol, _):
-          guard let symbol = context.resolveSymbol(id: entry.symbolKey) else { continue }
+          guard let symbol = resolvedSymbolsByKey[entry.symbolKey] else { continue }
+
+          let maxAxisScale = abs(placedSymbol.scale) * max(abs(placedSymbol.scaleX), abs(placedSymbol.scaleY))
+          let visualHalfDiagonal = hypot(symbol.size.width, symbol.size.height) * 0.5 * maxAxisScale + 2
+          let baseX = wrappedOffset.width + placedSymbol.position.x
+          let baseY = wrappedOffset.height + placedSymbol.position.y
 
           for wrapOffset in offsets {
+            // Cull off-screen wrap copies so interior symbols draw once instead of 9 times.
+            if offsets.count > 1, showsCollisionShapes == false {
+              let drawnX = wrapOffset.x + baseX
+              let drawnY = wrapOffset.y + baseY
+              if drawnX + visualHalfDiagonal < 0 ||
+                drawnX - visualHalfDiagonal > drawSize.width ||
+                drawnY + visualHalfDiagonal < 0 ||
+                drawnY - visualHalfDiagonal > drawSize.height {
+                continue
+              }
+            }
+
             var symbolContext = context
+            if placedSymbol.opacity < 1 {
+              symbolContext.opacity *= max(0, placedSymbol.opacity)
+            }
             symbolContext.translateBy(
               x: wrapOffset.x + wrappedOffset.width,
               y: wrapOffset.y + wrappedOffset.height,
@@ -570,7 +627,10 @@ private struct SnapshotPlacementCanvasView: View {
             }
             symbolContext.translateBy(x: placedSymbol.position.x, y: placedSymbol.position.y)
             symbolContext.rotate(by: .radians(placedSymbol.rotationRadians))
-            symbolContext.scaleBy(x: placedSymbol.scale, y: placedSymbol.scale)
+            symbolContext.scaleBy(
+              x: placedSymbol.scale * placedSymbol.scaleX,
+              y: placedSymbol.scale * placedSymbol.scaleY,
+            )
             symbolContext.draw(symbol, at: .zero, anchor: .center)
 
             if showsCollisionShapes,
@@ -579,11 +639,23 @@ private struct SnapshotPlacementCanvasView: View {
             }
           }
         case let .pinned(pinnedSymbol, _):
-          guard let symbol = context.resolveSymbol(id: entry.symbolKey) else { continue }
+          guard let symbol = resolvedSymbolsByKey[entry.symbolKey] else { continue }
 
           let resolvedPosition = pinnedSymbol.resolvedPosition(in: drawSize)
+          let visualHalfDiagonal = hypot(symbol.size.width, symbol.size.height) * 0.5 * abs(pinnedSymbol.scale) + 2
 
           for wrapOffset in offsets {
+            if offsets.count > 1 {
+              let drawnX = wrapOffset.x + resolvedPosition.x
+              let drawnY = wrapOffset.y + resolvedPosition.y
+              if drawnX + visualHalfDiagonal < 0 ||
+                drawnX - visualHalfDiagonal > drawSize.width ||
+                drawnY + visualHalfDiagonal < 0 ||
+                drawnY - visualHalfDiagonal > drawSize.height {
+                continue
+              }
+            }
+
             var symbolContext = context
             symbolContext.translateBy(x: wrapOffset.x, y: wrapOffset.y)
             symbolContext.translateBy(x: resolvedPosition.x, y: resolvedPosition.y)

@@ -12,29 +12,37 @@ enum OrganicShapePlacementEngine {
 
   private struct DensePlacementCandidate {
     var descriptor: PlacedSymbolDescriptor
-    var collider: PlacedCollider
+    var collisionTransform: CollisionTransform
+    var transformBasis: CollisionTransformBasis
+    var polygons: [CollisionPolygon]
+    var boundingRadius: CGFloat
+    var minimumSpacing: CGFloat
     var choiceSequenceState: ShapePlacementEngine.ChoiceSequenceState
     var score: Double
   }
 
   private enum DenseFillTuning {
-    static let stronglyLargerPhaseEnd = 0.08
-    static let largerPhaseEnd = 0.18
-    static let smallerPhaseStart = 0.42
-    static let stronglySmallerPhaseStart = 0.65
+    static let stronglyLargerPhaseEnd = 0.12
+    static let largerPhaseEnd = 0.28
+    static let smallerPhaseStart = 0.50
+    static let stronglySmallerPhaseStart = 0.72
     static let fillerRecoveryProgressFloor = stronglySmallerPhaseStart
 
-    static let recoveryAttemptMinimum = 24
-    static let recoveryAttemptMaximum = 160
-    static let recoveryAttemptTargetDivisor = 3
+    static let recoveryAttemptMinimum = 32
+    static let recoveryAttemptMaximum = 240
+    static let recoveryAttemptTargetDivisor = 2
 
-    static let standardEarlyAttempts = 64
-    static let standardMiddleAttempts = 72
-    static let standardLateAttempts = 80
-    static let standardFinalAttempts = 96
-    static let rescueEarlyAttempts = 96
-    static let rescueMiddleAttempts = 112
-    static let rescueFinalAttempts = 128
+    // Targeted advancing-front + clearance-guided sampling needs far fewer attempts per symbol
+    // than blind dart-throwing while achieving higher packing density.
+    static let standardEarlyAttempts = 18
+    static let standardMiddleAttempts = 20
+    static let standardLateAttempts = 24
+    static let standardFinalAttempts = 28
+    static let rescueEarlyAttempts = 26
+    static let rescueMiddleAttempts = 30
+    static let rescueFinalAttempts = 36
+    static let earlyAcceptValidCountEarly = 7
+    static let earlyAcceptValidCountLate = 4
   }
 
   /// Generates placed symbol descriptors using the organic placement configuration.
@@ -143,63 +151,94 @@ enum OrganicShapePlacementEngine {
       for: symbolDescriptors,
       maximumScaleMultiplier: CGFloat(maximumScaleMultiplier),
     )
-    let maximumFixedBoundingRadius = pinnedSymbolDescriptors
-      .map { pinnedSymbol in
-        pinnedSymbol.collisionShape.boundingRadius(atScale: pinnedSymbol.scale)
-      }
-      .max() ?? 0
     let symbolBoundingRadiusByID = symbolDescriptors.reduce(into: [UUID: CGFloat]()) { radiiByID, symbol in
       radiiByID[symbol.id] = preferredBoundingRadius(
         for: symbol,
         maximumScaleMultiplier: CGFloat(maximumScaleMultiplier),
       )
     }
-    let maximumBoundingRadius = max(maximumGeneratedBoundingRadius, maximumFixedBoundingRadius)
-    let maximumInteractionDistance = maximumBoundingRadius * 2 + maximumMinimumSpacing
-    let cellSize = max(maximumInteractionDistance, 1)
-    let gridColumnCount = max(1, Int(ceil(size.width / cellSize)))
-    let gridRowCount = max(1, Int(ceil(size.height / cellSize)))
+    let minimumKnownSymbolRadius = symbolBoundingRadiusByID.values.min() ?? 0
+    let maximumKnownSymbolRadius = symbolBoundingRadiusByID.values.max() ?? minimumKnownSymbolRadius
 
+    // Never let large pinned symbols inflate the spatial hash cell size — test pinned colliders separately.
+    let maximumInteractionDistance = maximumGeneratedBoundingRadius * 2 + maximumMinimumSpacing
     let renderableLeafDescriptors = symbolDescriptors.flatMap(\.renderableLeafDescriptors)
     let polygonCache: [UUID: [CollisionPolygon]] = renderableLeafDescriptors.reduce(into: [:]) { cache, symbol in
       cache[symbol.id] = CollisionMath.polygons(for: symbol.collisionShape)
     }
-    let collisionAreaByID: [UUID: CGFloat] = if configuration.fillStrategy == .dense {
-      renderableLeafDescriptors.reduce(into: [:]) { cache, symbol in
-        guard let polygons = polygonCache[symbol.id] else { return }
+    let collisionAreaByID: [UUID: CGFloat] = renderableLeafDescriptors.reduce(into: [:]) { cache, symbol in
+      guard let polygons = polygonCache[symbol.id] else { return }
 
-        cache[symbol.id] = collisionAreaEstimate(
-          for: symbol.collisionShape,
-          polygons: polygons,
-          scale: 1,
-        )
-      }
-    } else {
-      [:]
+      cache[symbol.id] = collisionAreaEstimate(
+        for: symbol.collisionShape,
+        polygons: polygons,
+        scale: 1,
+      )
     }
+    let unscaledInradiusByID: [UUID: CGFloat] = renderableLeafDescriptors.reduce(into: [:]) { cache, symbol in
+      cache[symbol.id] = OrganicClearanceField.conservativeInradius(
+        for: symbol.collisionShape,
+        scale: 1,
+      )
+    }
+    let minimumPossibleInradius: CGFloat = renderableLeafDescriptors
+      .map { leaf in
+        let minScale = CGFloat(max(0, leaf.resolvedScaleRange.lowerBound))
+        return (unscaledInradiusByID[leaf.id] ?? 0) * minScale
+      }
+      .min() ?? 0
 
-    var colliders: [PlacedCollider] = fixedColliders
-    colliders.reserveCapacity(fixedColliders.count + remainingTargetCount)
+    // Size the multi-cell spatial grid to the median symbol diameter so small fillers check ~2-6 neighbors
+    // instead of querying a huge fraction of the canvas when mixed with large hero shapes.
+    let sortedRadii = symbolBoundingRadiusByID.values.sorted()
+    let medianRadius = sortedRadii.isEmpty ? maximumGeneratedBoundingRadius : sortedRadii[sortedRadii.count / 2]
+    let preferredCellSize = max(medianRadius * 2 + baseMinimumSpacing, 12)
 
-    var spatialIndex = OrganicSpatialIndex(
-      gridColumnCount: gridColumnCount,
-      gridRowCount: gridRowCount,
-      edgeBehavior: edgeBehavior,
+    // Estimate realistic physical capacity for dense-fill phase progression so phase transitions
+    // (large -> neutral -> small fillers) do not stall when `minimumSpacing` is small.
+    let denseProgressDenominator = estimatedDenseProgressDenominator(
+      constrainedArea: constrainedArea,
+      symbolDescriptors: symbolDescriptors,
+      collisionAreaByID: collisionAreaByID,
+      baseMinimumSpacing: baseMinimumSpacing,
+      remainingTargetCount: remainingTargetCount,
     )
 
-    for colliderIndex in colliders.indices {
-      spatialIndex.append(
-        colliderIndex: colliderIndex,
-        at: colliders[colliderIndex].collisionTransform.position,
-        cellSize: cellSize,
+    var generatedColliders: [PlacedCollider] = []
+    generatedColliders.reserveCapacity(remainingTargetCount)
+
+    var spatialGrid = MultiCellSpatialGrid(
+      tileSize: size,
+      preferredCellSize: preferredCellSize,
+      edgeBehavior: edgeBehavior,
+      expectedColliderCapacity: remainingTargetCount,
+    )
+
+    // Build a coarse clearance/distance field whenever packing densely, using blue-noise, or constrained by a
+    // mask/region.
+    let usesClearanceField = configuration.fillStrategy != .rejection ||
+      region != nil ||
+      alphaMask != nil ||
+      fixedColliders.isEmpty == false
+    var clearanceField: OrganicClearanceField? = if usesClearanceField, size.width > 0, size.height > 0 {
+      OrganicClearanceField(
+        tileSize: size,
+        edgeBehavior: edgeBehavior,
+        region: region,
+        alphaMask: alphaMask,
+        maskContains: maskContains,
+        maskConstraintMode: maskConstraintMode,
+        pinnedColliders: fixedColliders,
+        minimumLiveClearance: minimumPossibleInradius,
+        maximumTrackableRadius: max(maximumGeneratedBoundingRadius + maximumMinimumSpacing, 16),
       )
+    } else {
+      nil
     }
 
     var placedDescriptors: [PlacedSymbolDescriptor] = []
     placedDescriptors.reserveCapacity(remainingTargetCount)
     var choiceSequenceState = ShapePlacementEngine.ChoiceSequenceState()
-    var neighboringColliderIndices: [Int] = []
-    neighboringColliderIndices.reserveCapacity(32)
     var saturationStopState = SaturationStopState(remainingTargetCount: remainingTargetCount)
 
     diagnostics?.placementOuterAttempts = 0
@@ -212,24 +251,33 @@ enum OrganicShapePlacementEngine {
       fillStrategy: configuration.fillStrategy,
       targetCount: remainingTargetCount,
     )
+    let isDenseFill = configuration.fillStrategy == .dense
+    let isBlueNoise = configuration.fillStrategy == .blueNoise
+    let usesAdvancingFront = isDenseFill || isBlueNoise
+    // Active frontier indices for Bridson/advancing-front annulus sampling.
+    var activeFrontierIndices: [Int] = []
+    activeFrontierIndices.reserveCapacity(remainingTargetCount)
     var placementAttemptIndex = 0
 
     while placementAttemptIndex < maximumPlacementAttemptCount,
           placedDescriptors.count < remainingTargetCount {
-      if Task.isCancelled { return placedDescriptors }
+      if Task.isCancelled {
+        return placedDescriptors
+      }
 
-      let usesDenseFillerRecovery = configuration.fillStrategy == .dense &&
+      let usesDenseFillerRecovery = isDenseFill &&
         placementAttemptIndex >= remainingTargetCount
+      let progressDenominator = (isDenseFill || isBlueNoise) ? denseProgressDenominator : remainingTargetCount
       let symbolSelectionMode = symbolSelectionMode(
         fillStrategy: configuration.fillStrategy,
         placedCount: placedDescriptors.count,
-        targetCount: remainingTargetCount,
+        targetCount: progressDenominator,
         saturationStopState: saturationStopState,
         usesFillerRecovery: usesDenseFillerRecovery,
       )
       let placedProgress = placementProgress(
         placedCount: placedDescriptors.count,
-        targetCount: remainingTargetCount,
+        targetCount: progressDenominator,
       )
       let placementSearchProgress = usesDenseFillerRecovery ?
         max(placedProgress, DenseFillTuning.fillerRecoveryProgressFloor) :
@@ -238,6 +286,8 @@ enum OrganicShapePlacementEngine {
       guard let selectedSymbol = pickSymbol(
         from: symbolDescriptors,
         symbolBoundingRadiusByID: symbolBoundingRadiusByID,
+        minimumRadius: minimumKnownSymbolRadius,
+        maximumRadius: maximumKnownSymbolRadius,
         selectionMode: symbolSelectionMode,
         using: &randomGenerator,
       ) else { break }
@@ -266,7 +316,7 @@ enum OrganicShapePlacementEngine {
           placedProgress: placementSearchProgress,
           using: &randomGenerator,
         )
-        let selectedCollisionArea: CGFloat? = if configuration.fillStrategy == .dense {
+        let selectedCollisionArea: CGFloat? = if isDenseFill {
           collisionAreaByID[selectedRenderSymbol.id] ?? collisionAreaEstimate(
             for: selectedRenderSymbol.collisionShape,
             polygons: selectedPolygons,
@@ -275,30 +325,63 @@ enum OrganicShapePlacementEngine {
         } else {
           nil
         }
+        let selectedUnscaledInradius = unscaledInradiusByID[selectedRenderSymbol.id] ?? 0
         var bestDenseCandidate: DensePlacementCandidate?
+        var validDenseCandidateCount = 0
+
+        // Pick one anchor from the active advancing-front queue for annulus probes in dense/blueNoise modes.
+        var frontierAnchorIndex: Int?
+        if usesAdvancingFront, activeFrontierIndices.isEmpty == false {
+          let frontierSlot = Int.random(in: 0..<activeFrontierIndices.count, using: &randomGenerator)
+          frontierAnchorIndex = activeFrontierIndices[frontierSlot]
+        }
 
         for attemptIndex in 0..<attemptPolicy.maximumAttempts {
-          if Task.isCancelled { return placedDescriptors }
-
-          guard let position = samplePosition(
-            in: size,
-            region: region,
-            regionPointSampler: regionPointSampler,
-            alphaMaskContains: maskContains,
-            sparseMaskPointSampler: sparseMaskPointSampler,
-            spatialIndex: spatialIndex,
-            cellSize: cellSize,
-            prefersOpenCells: saturationStopState.shouldPreferOpenCells,
-            fillStrategy: configuration.fillStrategy,
-            placedProgress: placementSearchProgress,
-            diagnostics: diagnostics,
-            using: &randomGenerator,
-          ) else { continue }
+          if Task.isCancelled {
+            return placedDescriptors
+          }
 
           let candidateBaseParameters = attemptPolicy.baseParameters(
             for: attemptIndex,
             using: &randomGenerator,
           )
+          let candidateEstRadius = selectedRenderSymbol.boundingRadius(
+            atScale: CGFloat(candidateBaseParameters.scale),
+          )
+          let candidateEstInradius = selectedUnscaledInradius * CGFloat(candidateBaseParameters.scale)
+
+          let position: CGPoint? = if usesAdvancingFront,
+                                      let anchorIndex = frontierAnchorIndex,
+                                      attemptIndex.isMultiple(of: 2) == false {
+            // Advancing-front / Bridson annulus probe right next to an already-placed symbol.
+            sampleAdvancingFrontPosition(
+              around: generatedColliders[anchorIndex],
+              candidateRadius: candidateEstRadius,
+              baseMinimumSpacing: baseMinimumSpacing,
+              tightness: isBlueNoise ? 0.55 : 0.30,
+              tileSize: size,
+              edgeBehavior: edgeBehavior,
+              region: region,
+              alphaMaskContains: maskContains,
+              diagnostics: diagnostics,
+              using: &randomGenerator,
+            )
+          } else {
+            samplePosition(
+              in: size,
+              region: region,
+              regionPointSampler: regionPointSampler,
+              alphaMaskContains: maskContains,
+              sparseMaskPointSampler: sparseMaskPointSampler,
+              clearanceField: &clearanceField,
+              requiredInradius: candidateEstInradius,
+              preferLargestGap: isDenseFill || saturationStopState.shouldPreferOpenCells,
+              diagnostics: diagnostics,
+              using: &randomGenerator,
+            )
+          }
+
+          guard let position else { continue }
 
           let spacingMultiplier = max(
             0,
@@ -309,7 +392,25 @@ enum OrganicShapePlacementEngine {
             0,
             scaleMultiplierEvaluator?.value(at: position) ?? 1,
           )
-          let scale = max(0, candidateBaseParameters.scale * scaleMultiplier)
+          var scale = max(0, candidateBaseParameters.scale * scaleMultiplier)
+
+          // In dense mode during late/rescue stages, if the clearance pocket is slightly tighter than the
+          // sampled scale, fit the scale down within the symbol's allowed range so small gaps fill cleanly.
+          if isDenseFill,
+             let field = clearanceField,
+             selectedUnscaledInradius > 0 {
+            let localClearance = CGFloat(field.clearanceAt(position))
+            let minAllowedScale = max(0, selectedRenderSymbol.resolvedScaleRange.lowerBound) * scaleMultiplier
+            let requiredAtScale = selectedUnscaledInradius * CGFloat(scale)
+            if localClearance > 0, requiredAtScale > localClearance + CGFloat(field.cellHalfDiagonal) {
+              let fittedScale =
+                Double((localClearance + CGFloat(field.cellHalfDiagonal) * 0.5) / selectedUnscaledInradius)
+              if fittedScale >= minAllowedScale, fittedScale < scale {
+                scale = fittedScale
+              }
+            }
+          }
+
           let rotationMultiplier = max(
             0,
             rotationMultiplierEvaluator?.value(at: position) ?? 1,
@@ -323,73 +424,92 @@ enum OrganicShapePlacementEngine {
             rotation: CGFloat(rotationRadians),
             scale: CGFloat(scale),
           )
+          let candidateBasis = CollisionTransformBasis(transform: candidateTransform)
           let candidateCollisionShape = selectedRenderSymbol.collisionShape
+          let candidateBoundingRadius = selectedRenderSymbol.boundingRadius(atScale: candidateTransform.scale)
           let candidateCollision = ShapePlacementCollision.PlacementCandidate(
             collisionShape: candidateCollisionShape,
             collisionTransform: candidateTransform,
+            transformBasis: candidateBasis,
             polygons: selectedPolygons,
-            boundingRadius: candidateCollisionShape.boundingRadius(atScale: candidateTransform.scale),
+            boundingRadius: candidateBoundingRadius,
             minimumSpacing: candidateMinimumSpacing,
           )
 
           if let alphaMask {
-            let maskValidation = ShapePlacementMaskConstraint.validationResult(
-              alphaMask,
-              collisionTransform: candidateTransform,
-              polygons: selectedPolygons,
-              mode: maskConstraintMode,
-              centerAlreadyValidated: true,
-              boundingRadius: candidateCollision.boundingRadius,
-            )
-            switch maskValidation {
-            case .accepted:
-              break
-            case .rejectedAtCenterPoint:
-              diagnostics?.centerPointMaskRejects += 1
-              continue
-            case .rejectedAtSampledGeometry:
-              diagnostics?.sampledGeometryMaskRejects += 1
+            // Skip expensive per-vertex mask sampling when the precomputed EDT proves the shape is well inside.
+            let isProvenInside = maskConstraintMode == .sampledCollisionGeometry &&
+              (clearanceField?.isGuaranteedInsideMask(at: position, boundingRadius: candidateBoundingRadius) ?? false)
+            if isProvenInside == false {
+              let maskValidation = ShapePlacementMaskConstraint.validationResult(
+                alphaMask,
+                collisionTransform: candidateTransform,
+                transformBasis: candidateBasis,
+                polygons: selectedPolygons,
+                mode: maskConstraintMode,
+                centerAlreadyValidated: true,
+                boundingRadius: candidateBoundingRadius,
+              )
+              switch maskValidation {
+              case .accepted:
+                break
+              case .rejectedAtCenterPoint:
+                diagnostics?.centerPointMaskRejects += 1
+                continue
+              case .rejectedAtSampledGeometry:
+                diagnostics?.sampledGeometryMaskRejects += 1
+                continue
+              }
+            }
+          }
+
+          var minimumSurfaceGap = CGFloat.greatestFiniteMagnitude
+          if fixedColliders.isEmpty == false {
+            guard ShapePlacementCollision.isPlacementValidAgainstAll(
+              candidate: candidateCollision,
+              colliders: fixedColliders,
+              tileSize: size,
+              edgeBehavior: edgeBehavior,
+              wrapOffsets: wrapOffsets,
+              trackMinimumSurfaceGap: isDenseFill,
+              minimumSurfaceGap: &minimumSurfaceGap,
+              diagnostics: diagnostics,
+            ) else {
+              diagnostics?.symbolCollisionRejects += 1
               continue
             }
           }
 
-          let candidateCellIndex = spatialIndex.cellIndex(for: position, cellSize: cellSize)
-          neighboringColliderIndices.removeAll(keepingCapacity: true)
-          spatialIndex.appendNeighboringColliderIndices(
-            around: candidateCellIndex,
-            to: &neighboringColliderIndices,
-          )
-
-          guard ShapePlacementCollision.isPlacementValid(
+          let queryRadius = abs(candidateBoundingRadius) + candidateMinimumSpacing
+          guard spatialGrid.isPlacementValid(
             candidate: candidateCollision,
-            existingColliderIndices: neighboringColliderIndices,
-            allColliders: colliders,
+            queryRadius: queryRadius,
+            allColliders: generatedColliders,
             tileSize: size,
-            edgeBehavior: edgeBehavior,
             wrapOffsets: wrapOffsets,
+            trackMinimumSurfaceGap: isDenseFill,
+            minimumSurfaceGap: &minimumSurfaceGap,
             diagnostics: diagnostics,
           ) else {
             diagnostics?.symbolCollisionRejects += 1
             continue
           }
 
-          if configuration.fillStrategy == .dense {
+          if isDenseFill {
             guard let selectedCollisionArea else { continue }
 
+            validDenseCandidateCount += 1
             let score = denseCandidateScore(
-              candidate: candidateCollision,
+              candidateScale: candidateTransform.scale,
               unscaledCollisionArea: selectedCollisionArea,
-              neighboringColliderIndices: neighboringColliderIndices,
-              allColliders: colliders,
-              tileSize: size,
-              edgeBehavior: edgeBehavior,
+              minimumSurfaceGap: minimumSurfaceGap,
               maximumInteractionDistance: maximumInteractionDistance,
               placedProgress: placementSearchProgress,
               selectionMode: symbolSelectionMode,
             )
             if let currentBestDenseCandidate = bestDenseCandidate,
                score <= currentBestDenseCandidate.score {
-              continue
+              // No improvement over current best.
             } else {
               let candidate = PlacedSymbolDescriptor(
                 symbolId: selectedSymbol.id,
@@ -402,19 +522,26 @@ enum OrganicShapePlacementEngine {
                 clipRect: nil,
                 collisionShape: candidateCollisionShape,
               )
-              let collider = PlacedCollider(
-                collisionShape: candidateCollisionShape,
-                collisionTransform: candidateTransform,
-                polygons: selectedPolygons,
-                boundingRadius: candidateCollision.boundingRadius,
-                minimumSpacing: candidateMinimumSpacing,
-              )
               bestDenseCandidate = DensePlacementCandidate(
                 descriptor: candidate,
-                collider: collider,
+                collisionTransform: candidateTransform,
+                transformBasis: candidateBasis,
+                polygons: selectedPolygons,
+                boundingRadius: candidateBoundingRadius,
+                minimumSpacing: candidateMinimumSpacing,
                 choiceSequenceState: tentativeChoiceSequenceState,
                 score: score,
               )
+            }
+
+            // Early accept once we have sampled several valid candidates and found a snug placement.
+            let requiredValidCount = placementSearchProgress < DenseFillTuning.largerPhaseEnd
+              ? DenseFillTuning.earlyAcceptValidCountEarly
+              : DenseFillTuning.earlyAcceptValidCountLate
+            let isSnugContact = generatedColliders.isEmpty ||
+              minimumSurfaceGap <= max(candidateBoundingRadius * 0.25, baseMinimumSpacing * 1.25 + 2)
+            if validDenseCandidateCount >= requiredValidCount, isSnugContact {
+              break
             }
             continue
           }
@@ -434,16 +561,34 @@ enum OrganicShapePlacementEngine {
             collisionShape: candidateCollisionShape,
             collisionTransform: candidateTransform,
             polygons: selectedPolygons,
-            boundingRadius: candidateCollision.boundingRadius,
+            boundingRadius: candidateBoundingRadius,
             minimumSpacing: candidateMinimumSpacing,
+            worldGeometry: CollisionMath.prepareWorldGeometry(
+              for: candidateCollisionShape,
+              basis: candidateBasis,
+              polygons: selectedPolygons,
+            ),
           )
 
           choiceSequenceState = tentativeChoiceSequenceState
           placedDescriptors.append(candidate)
 
-          colliders.append(collider)
-          let newColliderIndex = colliders.count - 1
-          spatialIndex.append(colliderIndex: newColliderIndex, at: position, cellSize: cellSize)
+          generatedColliders.append(collider)
+          let newColliderIndex = generatedColliders.count - 1
+          spatialGrid.insert(
+            colliderIndex: newColliderIndex,
+            position: position,
+            paddedRadius: abs(candidateBoundingRadius) + candidateMinimumSpacing,
+          )
+          if usesAdvancingFront {
+            activeFrontierIndices.append(newColliderIndex)
+          }
+          clearanceField?.recordPlacement(
+            center: position,
+            inradius: selectedUnscaledInradius * candidateTransform.scale,
+            minimumSpacing: candidateMinimumSpacing,
+            influenceMargin: maximumGeneratedBoundingRadius + maximumMinimumSpacing,
+          )
 
           didPlaceSymbol = true
           break
@@ -453,15 +598,43 @@ enum OrganicShapePlacementEngine {
           choiceSequenceState = bestDenseCandidate.choiceSequenceState
           placedDescriptors.append(bestDenseCandidate.descriptor)
 
-          colliders.append(bestDenseCandidate.collider)
-          let newColliderIndex = colliders.count - 1
-          spatialIndex.append(
+          let collider = PlacedCollider(
+            collisionShape: bestDenseCandidate.descriptor.collisionShape,
+            collisionTransform: bestDenseCandidate.collisionTransform,
+            polygons: bestDenseCandidate.polygons,
+            boundingRadius: bestDenseCandidate.boundingRadius,
+            minimumSpacing: bestDenseCandidate.minimumSpacing,
+            worldGeometry: CollisionMath.prepareWorldGeometry(
+              for: bestDenseCandidate.descriptor.collisionShape,
+              basis: bestDenseCandidate.transformBasis,
+              polygons: bestDenseCandidate.polygons,
+            ),
+          )
+          generatedColliders.append(collider)
+          let newColliderIndex = generatedColliders.count - 1
+          spatialGrid.insert(
             colliderIndex: newColliderIndex,
-            at: bestDenseCandidate.descriptor.position,
-            cellSize: cellSize,
+            position: bestDenseCandidate.descriptor.position,
+            paddedRadius: abs(bestDenseCandidate.boundingRadius) + bestDenseCandidate.minimumSpacing,
+          )
+          activeFrontierIndices.append(newColliderIndex)
+          clearanceField?.recordPlacement(
+            center: bestDenseCandidate.descriptor.position,
+            inradius: selectedUnscaledInradius * bestDenseCandidate.collisionTransform.scale,
+            minimumSpacing: bestDenseCandidate.minimumSpacing,
+            influenceMargin: maximumGeneratedBoundingRadius + maximumMinimumSpacing,
           )
 
           didPlaceSymbol = true
+        } else if usesAdvancingFront, let failedAnchor = frontierAnchorIndex, activeFrontierIndices.count > 1 {
+          // Retire frontier anchors that no longer yield valid neighbors so we stay on active growth edges.
+          if let slot = activeFrontierIndices.firstIndex(of: failedAnchor) {
+            let lastSlot = activeFrontierIndices.count - 1
+            if slot != lastSlot {
+              activeFrontierIndices[slot] = activeFrontierIndices[lastSlot]
+            }
+            activeFrontierIndices.removeLast()
+          }
         }
       }
 
@@ -481,197 +654,288 @@ enum OrganicShapePlacementEngine {
         diagnostics?.terminatedForSaturation = true
         break
       }
+      if let field = clearanceField,
+         field.hasOpenCells == false,
+         didPlaceSymbol == false,
+         region == nil,
+         saturationStopState.outerAttempts >= 32 {
+        diagnostics?.terminatedForSaturation = true
+        break
+      }
+    }
+
+    let effectiveRelaxationIterations = configuration.relaxationIterations > 0
+      ? configuration.relaxationIterations
+      : (isBlueNoise ? 3 : 0)
+    if effectiveRelaxationIterations > 0, placedDescriptors.count > 1 {
+      relaxPlacements(
+        descriptors: &placedDescriptors,
+        colliders: &generatedColliders,
+        fixedColliders: fixedColliders,
+        tileSize: size,
+        edgeBehavior: edgeBehavior,
+        wrapOffsets: wrapOffsets,
+        region: region,
+        alphaMask: alphaMask,
+        maskContains: maskContains,
+        maskConstraintMode: maskConstraintMode,
+        iterations: effectiveRelaxationIterations,
+      )
     }
 
     return placedDescriptors
   }
 
-  private struct OrganicSpatialIndex {
-    let gridColumnCount: Int
-    let gridRowCount: Int
-    let edgeBehavior: TesseraEdgeBehavior
-    var colliderIndicesByCellIndex: [[Int]]
-    let neighboringCellIndicesByCellIndex: [[Int]]
+  /// Samples a candidate position directly on the contact annulus around an already-placed symbol
+  /// (Bridson / advancing-front packing).
+  private static func sampleAdvancingFrontPosition(
+    around anchor: PlacedCollider,
+    candidateRadius: CGFloat,
+    baseMinimumSpacing: CGFloat,
+    tightness: CGFloat,
+    tileSize: CGSize,
+    edgeBehavior: TesseraEdgeBehavior,
+    region: TesseraResolvedPolygonRegion?,
+    alphaMaskContains: ((CGPoint) -> Bool)?,
+    diagnostics: ShapePlacementCollision.Diagnostics?,
+    using randomGenerator: inout some RandomNumberGenerator,
+  ) -> CGPoint? {
+    let minDistance = abs(anchor.boundingRadius) + abs(candidateRadius) + max(anchor.minimumSpacing, baseMinimumSpacing)
+    let radialJitter = max(abs(candidateRadius) * tightness, baseMinimumSpacing * 0.5 + 2)
+    let distance = minDistance + CGFloat.random(in: 0...radialJitter, using: &randomGenerator)
+    let angle = CGFloat.random(in: 0..<(2 * .pi), using: &randomGenerator)
 
-    init(
-      gridColumnCount: Int,
-      gridRowCount: Int,
-      edgeBehavior: TesseraEdgeBehavior,
-    ) {
-      self.gridColumnCount = gridColumnCount
-      self.gridRowCount = gridRowCount
-      self.edgeBehavior = edgeBehavior
+    var candidate = CGPoint(
+      x: anchor.collisionTransform.position.x + cos(angle) * distance,
+      y: anchor.collisionTransform.position.y + sin(angle) * distance,
+    )
 
-      let totalCellCount = gridColumnCount * gridRowCount
-      colliderIndicesByCellIndex = Array(repeating: [], count: totalCellCount)
-      neighboringCellIndicesByCellIndex = Self.makeNeighboringCellIndicesByCellIndex(
-        gridColumnCount: gridColumnCount,
-        gridRowCount: gridRowCount,
+    switch edgeBehavior {
+    case .finite:
+      guard candidate.x >= 0, candidate.x < tileSize.width,
+            candidate.y >= 0, candidate.y < tileSize.height
+      else { return nil }
+
+    case .seamlessWrapping:
+      candidate = ShapePlacementWrapping.wrappedPosition(candidate, in: tileSize)
+    }
+
+    if let region, region.contains(candidate) == false {
+      return nil
+    }
+    if let alphaMaskContains, alphaMaskContains(candidate) == false {
+      diagnostics?.centerPointMaskRejects += 1
+      return nil
+    }
+
+    return candidate
+  }
+
+  /// Post-placement toroidal force-based relaxation (Lloyd-like repulsion) that smooths spacing
+  /// and eliminates accidental clumps while strictly preserving zero overlaps and mask bounds.
+  private static func relaxPlacements(
+    descriptors: inout [PlacedSymbolDescriptor],
+    colliders: inout [PlacedCollider],
+    fixedColliders: [PlacedCollider],
+    tileSize: CGSize,
+    edgeBehavior: TesseraEdgeBehavior,
+    wrapOffsets: [CGPoint],
+    region: TesseraResolvedPolygonRegion?,
+    alphaMask: (any PlacementMask)?,
+    maskContains: ((CGPoint) -> Bool)?,
+    maskConstraintMode: ShapePlacementMaskConstraint.Mode,
+    iterations: Int,
+  ) {
+    guard descriptors.count > 1, iterations > 0 else { return }
+
+    let maxRadius = colliders.map(\.boundingRadius).max() ?? 10
+    let maxSpacing = colliders.map(\.minimumSpacing).max() ?? 0
+    let interactionRange = max(maxRadius * 2.5 + maxSpacing * 1.5, 16)
+    let preferredCell = max(interactionRange * 0.5, 12)
+
+    for iteration in 0..<iterations {
+      if Task.isCancelled {
+        return
+      }
+
+      var grid = MultiCellSpatialGrid(
+        tileSize: tileSize,
+        preferredCellSize: preferredCell,
         edgeBehavior: edgeBehavior,
+        expectedColliderCapacity: colliders.count,
       )
-    }
-
-    mutating func append(
-      colliderIndex: Int,
-      at position: CGPoint,
-      cellSize: CGFloat,
-    ) {
-      let index = cellIndex(for: position, cellSize: cellSize)
-      colliderIndicesByCellIndex[index].append(colliderIndex)
-    }
-
-    func appendNeighboringColliderIndices(
-      around cellIndex: Int,
-      to output: inout [Int],
-    ) {
-      let neighboringCellIndices = neighboringCellIndicesByCellIndex[cellIndex]
-      for neighboringCellIndex in neighboringCellIndices {
-        output.append(contentsOf: colliderIndicesByCellIndex[neighboringCellIndex])
-      }
-    }
-
-    func neighboringOccupancy(around cellIndex: Int) -> Int {
-      guard cellIndex >= 0, cellIndex < neighboringCellIndicesByCellIndex.count else { return 0 }
-
-      let neighboringCellIndices = neighboringCellIndicesByCellIndex[cellIndex]
-      var occupancy = 0
-      for neighboringCellIndex in neighboringCellIndices where neighboringCellIndex != cellIndex {
-        occupancy += colliderIndicesByCellIndex[neighboringCellIndex].count
-      }
-      return occupancy
-    }
-
-    func randomPoint(
-      inCellAt cellIndex: Int,
-      cellSize: CGFloat,
-      tileSize: CGSize,
-      using randomGenerator: inout some RandomNumberGenerator,
-    ) -> CGPoint? {
-      guard cellIndex >= 0, cellIndex < colliderIndicesByCellIndex.count else { return nil }
-      guard cellSize > 0 else { return nil }
-
-      let row = cellIndex / gridColumnCount
-      let column = cellIndex % gridColumnCount
-      let minX = CGFloat(column) * cellSize
-      let minY = CGFloat(row) * cellSize
-      let maxX = min(tileSize.width, minX + cellSize)
-      let maxY = min(tileSize.height, minY + cellSize)
-      guard maxX > minX, maxY > minY else { return nil }
-
-      return CGPoint(
-        x: CGFloat.random(in: minX..<maxX, using: &randomGenerator),
-        y: CGFloat.random(in: minY..<maxY, using: &randomGenerator),
-      )
-    }
-
-    func cellIndex(
-      for position: CGPoint,
-      cellSize: CGFloat,
-    ) -> Int {
-      let rawColumn = Int(floor(position.x / cellSize))
-      let rawRow = Int(floor(position.y / cellSize))
-
-      let column: Int
-      let row: Int
-      switch edgeBehavior {
-      case .finite:
-        column = max(0, min(gridColumnCount - 1, rawColumn))
-        row = max(0, min(gridRowCount - 1, rawRow))
-      case .seamlessWrapping:
-        column = ShapePlacementWrapping.wrappedIndex(rawColumn, modulus: gridColumnCount)
-        row = ShapePlacementWrapping.wrappedIndex(rawRow, modulus: gridRowCount)
+      for idx in colliders.indices {
+        grid.insert(
+          colliderIndex: idx,
+          position: colliders[idx].collisionTransform.position,
+          paddedRadius: abs(colliders[idx].boundingRadius) + colliders[idx].minimumSpacing,
+        )
       }
 
-      return Self.cellIndex(row: row, column: column, gridColumnCount: gridColumnCount)
-    }
+      let damping = CGFloat(0.32 * (1.0 - Double(iteration) / Double(iterations + 1)))
 
-    private static func makeNeighboringCellIndicesByCellIndex(
-      gridColumnCount: Int,
-      gridRowCount: Int,
-      edgeBehavior: TesseraEdgeBehavior,
-    ) -> [[Int]] {
-      let totalCellCount = gridColumnCount * gridRowCount
-      var neighboringCellIndicesByCellIndex = Array(
-        repeating: [Int](),
-        count: totalCellCount,
-      )
+      for idx in colliders.indices {
+        let current = colliders[idx]
+        let pos = current.collisionTransform.position
+        var forceX: CGFloat = 0
+        var forceY: CGFloat = 0
 
-      let offsetRange: ClosedRange<Int> = switch edgeBehavior {
-      case .finite:
-        -1...1
-      case .seamlessWrapping:
-        // In seamless wrapping mode, colliders can interact across tile boundaries (toroidal distance).
-        // When the tile size is not an exact multiple of `cellSize`, the band within one `cellSize` of an edge can span
-        // two grid columns/rows. Expanding the neighbor range to 5×5 ensures we do not miss wrap-adjacent colliders
-        // that end up in the second-to-last column/row.
-        -2...2
-      }
+        let searchRadius = abs(current.boundingRadius) + maxRadius + maxSpacing + interactionRange * 0.6
+        grid.forEachNeighbor(around: pos, radius: searchRadius) { neighborIdx in
+          guard neighborIdx != idx else { return }
 
-      for row in 0..<gridRowCount {
-        for column in 0..<gridColumnCount {
-          var neighboringCellIndices: [Int] = []
-          neighboringCellIndices.reserveCapacity(
-            (offsetRange.upperBound - offsetRange.lowerBound + 1) *
-              (offsetRange.upperBound - offsetRange.lowerBound + 1),
-          )
-
-          var visitedCellIndices: Set<Int> = []
-          visitedCellIndices.reserveCapacity(neighboringCellIndices.capacity)
-
-          for rowOffset in offsetRange {
-            for columnOffset in offsetRange {
-              let neighboringColumn = column + columnOffset
-              let neighboringRow = row + rowOffset
-
-              let resolvedColumn: Int
-              let resolvedRow: Int
-              switch edgeBehavior {
-              case .finite:
-                guard (0..<gridColumnCount).contains(neighboringColumn),
-                      (0..<gridRowCount).contains(neighboringRow)
-                else { continue }
-
-                resolvedColumn = neighboringColumn
-                resolvedRow = neighboringRow
-              case .seamlessWrapping:
-                resolvedColumn = ShapePlacementWrapping.wrappedIndex(
-                  neighboringColumn,
-                  modulus: gridColumnCount,
-                )
-                resolvedRow = ShapePlacementWrapping.wrappedIndex(
-                  neighboringRow,
-                  modulus: gridRowCount,
-                )
-              }
-
-              let neighboringCellIndex = cellIndex(
-                row: resolvedRow,
-                column: resolvedColumn,
-                gridColumnCount: gridColumnCount,
-              )
-              guard visitedCellIndices.insert(neighboringCellIndex).inserted else { continue }
-
-              neighboringCellIndices.append(neighboringCellIndex)
+          let neighbor = colliders[neighborIdx]
+          var dx = pos.x - neighbor.collisionTransform.position.x
+          var dy = pos.y - neighbor.collisionTransform.position.y
+          if edgeBehavior == .seamlessWrapping {
+            if tileSize.width > 0 {
+              dx -= (dx / tileSize.width).rounded() * tileSize.width
+            }
+            if tileSize.height > 0 {
+              dy -= (dy / tileSize.height).rounded() * tileSize.height
             }
           }
+          let distSq = dx * dx + dy * dy
+          guard distSq > 1e-4 else { return }
 
-          neighboringCellIndicesByCellIndex[cellIndex(
-            row: row,
-            column: column,
-            gridColumnCount: gridColumnCount,
-          )] = neighboringCellIndices
+          let idealDist = (abs(current.boundingRadius) + abs(neighbor.boundingRadius) +
+            max(current.minimumSpacing, neighbor.minimumSpacing)) * 1.85
+          guard distSq < idealDist * idealDist else { return }
+
+          let dist = distSq.squareRoot()
+          let weight = (idealDist - dist) / idealDist
+          forceX += (dx / dist) * weight * idealDist * 0.25
+          forceY += (dy / dist) * weight * idealDist * 0.25
         }
+
+        // Also repel gently from pinned obstacles.
+        for fixed in fixedColliders {
+          var dx = pos.x - fixed.collisionTransform.position.x
+          var dy = pos.y - fixed.collisionTransform.position.y
+          if edgeBehavior == .seamlessWrapping {
+            if tileSize.width > 0 {
+              dx -= (dx / tileSize.width).rounded() * tileSize.width
+            }
+            if tileSize.height > 0 {
+              dy -= (dy / tileSize.height).rounded() * tileSize.height
+            }
+          }
+          let distSq = dx * dx + dy * dy
+          let idealDist = (abs(current.boundingRadius) + abs(fixed.boundingRadius) + current.minimumSpacing) * 1.5
+          guard distSq > 1e-4, distSq < idealDist * idealDist else { continue }
+
+          let dist = distSq.squareRoot()
+          let weight = (idealDist - dist) / idealDist
+          forceX += (dx / dist) * weight * idealDist * 0.2
+          forceY += (dy / dist) * weight * idealDist * 0.2
+        }
+
+        let stepLength = hypot(forceX, forceY)
+        guard stepLength > 0.25 else { continue }
+
+        let maxStep = max(abs(current.boundingRadius) * 0.45, 4)
+        let clampedScale = min(stepLength * damping, maxStep) / stepLength
+        var proposed = CGPoint(
+          x: pos.x + forceX * clampedScale,
+          y: pos.y + forceY * clampedScale,
+        )
+        switch edgeBehavior {
+        case .finite:
+          guard proposed.x >= 0, proposed.x < tileSize.width,
+                proposed.y >= 0, proposed.y < tileSize.height
+          else { continue }
+
+        case .seamlessWrapping:
+          proposed = ShapePlacementWrapping.wrappedPosition(proposed, in: tileSize)
+        }
+
+        if let region, region.contains(proposed) == false {
+          continue
+        }
+        if let maskContains, maskContains(proposed) == false {
+          continue
+        }
+
+        let proposedTransform = CollisionTransform(
+          position: proposed,
+          rotation: current.collisionTransform.rotation,
+          scale: current.collisionTransform.scale,
+        )
+        let proposedBasis = CollisionTransformBasis(transform: proposedTransform)
+        if let alphaMask {
+          let result = ShapePlacementMaskConstraint.validationResult(
+            alphaMask,
+            collisionTransform: proposedTransform,
+            transformBasis: proposedBasis,
+            polygons: current.polygons,
+            mode: maskConstraintMode,
+            centerAlreadyValidated: true,
+            boundingRadius: current.boundingRadius,
+          )
+          guard result == .accepted else { continue }
+        }
+
+        let candidate = ShapePlacementCollision.PlacementCandidate(
+          collisionShape: current.collisionShape,
+          collisionTransform: proposedTransform,
+          transformBasis: proposedBasis,
+          polygons: current.polygons,
+          boundingRadius: current.boundingRadius,
+          minimumSpacing: current.minimumSpacing,
+        )
+        var unusedGap = CGFloat.greatestFiniteMagnitude
+        if fixedColliders.isEmpty == false {
+          guard ShapePlacementCollision.isPlacementValidAgainstAll(
+            candidate: candidate,
+            colliders: fixedColliders,
+            tileSize: tileSize,
+            edgeBehavior: edgeBehavior,
+            wrapOffsets: wrapOffsets,
+            trackMinimumSurfaceGap: false,
+            minimumSurfaceGap: &unusedGap,
+            diagnostics: nil,
+          ) else { continue }
+        }
+
+        var isOverlapFree = true
+        let preparedCandidate = ShapePlacementCollision.PreparedCandidate(candidate: candidate)
+        let minTileHalf = min(tileSize.width, tileSize.height) * 0.5
+        let absCandRadius = abs(current.boundingRadius)
+        let queryR = absCandRadius + current.minimumSpacing + maxRadius + maxSpacing
+        grid.forEachNeighbor(around: proposed, radius: queryR) { neighborIdx in
+          guard isOverlapFree, neighborIdx != idx else { return }
+
+          if ShapePlacementCollision.checkPreparedCandidate(
+            preparedCandidate,
+            candidateAbsBoundingRadius: absCandRadius,
+            against: colliders[neighborIdx],
+            tileSize: tileSize,
+            minimumTileHalfDimension: minTileHalf,
+            edgeBehavior: edgeBehavior,
+            wrapOffsets: wrapOffsets,
+            trackMinimumSurfaceGap: false,
+            minimumSurfaceGap: &unusedGap,
+            diagnostics: nil,
+          ) == false {
+            isOverlapFree = false
+          }
+        }
+        guard isOverlapFree else { continue }
+
+        descriptors[idx].position = proposed
+        colliders[idx] = PlacedCollider(
+          collisionShape: current.collisionShape,
+          collisionTransform: proposedTransform,
+          polygons: current.polygons,
+          boundingRadius: current.boundingRadius,
+          minimumSpacing: current.minimumSpacing,
+          worldGeometry: CollisionMath.prepareWorldGeometry(
+            for: current.collisionShape,
+            basis: proposedBasis,
+            polygons: current.polygons,
+          ),
+        )
       }
-
-      return neighboringCellIndicesByCellIndex
-    }
-
-    private static func cellIndex(
-      row: Int,
-      column: Int,
-      gridColumnCount: Int,
-    ) -> Int {
-      row * gridColumnCount + column
     }
   }
 
@@ -711,26 +975,62 @@ enum OrganicShapePlacementEngine {
     return targetCount + recoveryAttemptCount
   }
 
+  private static func estimatedDenseProgressDenominator(
+    constrainedArea: Double,
+    symbolDescriptors: [PlacementSymbolDescriptor],
+    collisionAreaByID: [UUID: CGFloat],
+    baseMinimumSpacing: CGFloat,
+    remainingTargetCount: Int,
+  ) -> Int {
+    guard remainingTargetCount > 0, constrainedArea > 0 else { return remainingTargetCount }
+
+    var weightedAreaSum = 0.0
+    var totalWeight = 0.0
+    for symbol in symbolDescriptors {
+      let weight = symbol.weight.isFinite ? max(0, symbol.weight) : 0
+      guard weight > 0 else { continue }
+
+      let leaves = symbol.renderableLeafDescriptors
+      guard leaves.isEmpty == false else { continue }
+
+      var leafAreaSum = 0.0
+      for leaf in leaves {
+        let midScale = (max(0, leaf.resolvedScaleRange.lowerBound) + max(0, leaf.resolvedScaleRange.upperBound)) * 0.5
+        let baseArea = Double(collisionAreaByID[leaf.id] ?? 0) * midScale * midScale
+        let radius = Double(leaf.boundingRadius(atScale: CGFloat(midScale)))
+        let spacingHalo = Double(baseMinimumSpacing) * 0.5
+        let effectiveFootprint = max(
+          baseArea + Double.pi * spacingHalo * (2 * radius + spacingHalo),
+          Double.pi * (radius + spacingHalo) * (radius + spacingHalo) * 0.65,
+        )
+        leafAreaSum += max(effectiveFootprint, 1)
+      }
+      weightedAreaSum += weight * (leafAreaSum / Double(leaves.count))
+      totalWeight += weight
+    }
+
+    guard totalWeight > 0, weightedAreaSum > 0 else { return remainingTargetCount }
+
+    let meanEffectiveArea = weightedAreaSum / totalWeight
+    // Approximate maximum random-packing area efficiency (~0.62) so progress reaches ~1.0 near saturation.
+    let physicalCapacity = max(1, Int((constrainedArea * 0.62) / meanEffectiveArea))
+    return min(remainingTargetCount, physicalCapacity)
+  }
+
   private static func denseCandidateScore(
-    candidate: ShapePlacementCollision.PlacementCandidate,
+    candidateScale: CGFloat,
     unscaledCollisionArea: CGFloat,
-    neighboringColliderIndices: [Int],
-    allColliders: [PlacedCollider],
-    tileSize: CGSize,
-    edgeBehavior: TesseraEdgeBehavior,
+    minimumSurfaceGap: CGFloat,
     maximumInteractionDistance: CGFloat,
     placedProgress: Double,
     selectionMode: SymbolSelectionMode,
   ) -> Double {
-    let area = unscaledCollisionArea * candidate.collisionTransform.scale * candidate.collisionTransform.scale
-    let contact = denseContactScore(
-      candidate: candidate,
-      neighboringColliderIndices: neighboringColliderIndices,
-      allColliders: allColliders,
-      tileSize: tileSize,
-      edgeBehavior: edgeBehavior,
-      maximumInteractionDistance: maximumInteractionDistance,
-    )
+    let area = unscaledCollisionArea * candidateScale * candidateScale
+    let contact: Double = if minimumSurfaceGap.isFinite {
+      1 / (1 + Double(minimumSurfaceGap / max(maximumInteractionDistance, 1)))
+    } else {
+      0
+    }
     let normalizedProgress = min(1, max(0, placedProgress))
     let areaExponent: Double = switch selectionMode {
     case .stronglyPrefersSmallerSymbols:
@@ -747,56 +1047,6 @@ enum OrganicShapePlacementEngine {
     let areaScore = pow(max(Double(area), 1), areaExponent)
     let contactMultiplier = 0.25 + normalizedProgress * 0.9
     return areaScore * (1 + contact * contactMultiplier)
-  }
-
-  private static func denseContactScore(
-    candidate: ShapePlacementCollision.PlacementCandidate,
-    neighboringColliderIndices: [Int],
-    allColliders: [PlacedCollider],
-    tileSize: CGSize,
-    edgeBehavior: TesseraEdgeBehavior,
-    maximumInteractionDistance: CGFloat,
-  ) -> Double {
-    guard neighboringColliderIndices.isEmpty == false else { return 0 }
-
-    var minimumSurfaceGap = CGFloat.greatestFiniteMagnitude
-    for colliderIndex in neighboringColliderIndices {
-      let collider = allColliders[colliderIndex]
-      let distance = centerDistance(
-        from: candidate.collisionTransform.position,
-        to: collider.collisionTransform.position,
-        tileSize: tileSize,
-        edgeBehavior: edgeBehavior,
-      )
-      let surfaceGap = max(0, distance - abs(candidate.boundingRadius) - abs(collider.boundingRadius))
-      minimumSurfaceGap = min(minimumSurfaceGap, surfaceGap)
-    }
-
-    guard minimumSurfaceGap.isFinite else { return 0 }
-
-    let normalizedGap = Double(minimumSurfaceGap / max(maximumInteractionDistance, 1))
-    return 1 / (1 + normalizedGap)
-  }
-
-  private static func centerDistance(
-    from first: CGPoint,
-    to second: CGPoint,
-    tileSize: CGSize,
-    edgeBehavior: TesseraEdgeBehavior,
-  ) -> CGFloat {
-    var deltaX = first.x - second.x
-    var deltaY = first.y - second.y
-
-    if edgeBehavior == .seamlessWrapping {
-      if tileSize.width > 0 {
-        deltaX -= (deltaX / tileSize.width).rounded() * tileSize.width
-      }
-      if tileSize.height > 0 {
-        deltaY -= (deltaY / tileSize.height).rounded() * tileSize.height
-      }
-    }
-
-    return hypot(deltaX, deltaY)
   }
 
   private static func collisionAreaEstimate(
@@ -940,6 +1190,8 @@ enum OrganicShapePlacementEngine {
         usesRescueSearch ? 32 : 20
       case .dense:
         denseAttemptCount(placedProgress: placedProgress, usesRescueSearch: usesRescueSearch)
+      case .blueNoise:
+        usesRescueSearch ? 24 : 16
       }
       return Self(
         maximumAttempts: maximumAttempts,
@@ -1136,15 +1388,13 @@ enum OrganicShapePlacementEngine {
   private static func pickSymbol(
     from symbols: [PlacementSymbolDescriptor],
     symbolBoundingRadiusByID: [UUID: CGFloat],
+    minimumRadius: CGFloat,
+    maximumRadius: CGFloat,
     selectionMode: SymbolSelectionMode,
     using randomGenerator: inout some RandomNumberGenerator,
   ) -> PlacementSymbolDescriptor? {
     // Weighted pick to preserve caller-defined symbol frequencies.
     guard symbols.isEmpty == false else { return nil }
-
-    let knownRadii = symbolBoundingRadiusByID.values
-    let minimumRadius = knownRadii.min() ?? 0
-    let maximumRadius = knownRadii.max() ?? minimumRadius
 
     var totalWeight = 0.0
     for symbol in symbols {
@@ -1217,11 +1467,9 @@ enum OrganicShapePlacementEngine {
     regionPointSampler: RegionPointSampler?,
     alphaMaskContains: ((CGPoint) -> Bool)?,
     sparseMaskPointSampler: SparseMaskPointSampler?,
-    spatialIndex: OrganicSpatialIndex,
-    cellSize: CGFloat,
-    prefersOpenCells: Bool,
-    fillStrategy: PlacementModel.OrganicFillStrategy,
-    placedProgress: Double,
+    clearanceField: inout OrganicClearanceField?,
+    requiredInradius: CGFloat,
+    preferLargestGap: Bool,
     diagnostics: ShapePlacementCollision.Diagnostics?,
     using randomGenerator: inout some RandomNumberGenerator,
   ) -> CGPoint? {
@@ -1244,32 +1492,23 @@ enum OrganicShapePlacementEngine {
       return nil
     }
 
-    if fillStrategy == .dense,
-       placedProgress >= 0.35,
-       let point = gapBiasedPoint(
-         in: size,
-         region: region,
-         alphaMaskContains: alphaMaskContains,
-         spatialIndex: spatialIndex,
-         cellSize: cellSize,
-         placedProgress: placedProgress,
-         diagnostics: diagnostics,
-         using: &randomGenerator,
-       ) {
-      return point
-    }
-
-    if prefersOpenCells,
-       let point = occupancyBiasedPoint(
-         in: size,
-         region: region,
-         alphaMaskContains: alphaMaskContains,
-         spatialIndex: spatialIndex,
-         cellSize: cellSize,
-         diagnostics: diagnostics,
-         using: &randomGenerator,
-       ) {
-      return point
+    if clearanceField != nil {
+      if let sampled = clearanceField?.sampleOpenPoint(
+        requiredInradius: requiredInradius,
+        preferLargestGap: preferLargestGap,
+        tournamentSize: preferLargestGap ? 4 : 1,
+        using: &randomGenerator,
+      ) {
+        let point = sampled.point
+        if let region, region.contains(point) == false {
+          return nil
+        }
+        if let alphaMaskContains, alphaMaskContains(point) == false {
+          diagnostics?.centerPointMaskRejects += 1
+          return nil
+        }
+        return point
+      }
     }
 
     guard let point = randomPoint(
@@ -1285,117 +1524,6 @@ enum OrganicShapePlacementEngine {
     }
 
     return point
-  }
-
-  private static func gapBiasedPoint(
-    in size: CGSize,
-    region: TesseraResolvedPolygonRegion?,
-    alphaMaskContains: ((CGPoint) -> Bool)?,
-    spatialIndex: OrganicSpatialIndex,
-    cellSize: CGFloat,
-    placedProgress: Double,
-    diagnostics: ShapePlacementCollision.Diagnostics?,
-    using randomGenerator: inout some RandomNumberGenerator,
-  ) -> CGPoint? {
-    let totalCellCount = spatialIndex.colliderIndicesByCellIndex.count
-    guard totalCellCount > 0 else { return nil }
-
-    let candidateCellCount = min(12, totalCellCount)
-    let maximumPointAttempts = placedProgress >= 0.55 ? 8 : 5
-
-    for _ in 0..<maximumPointAttempts {
-      var preferredCellIndex: Int?
-      var preferredCellScore = -Double.greatestFiniteMagnitude
-
-      for _ in 0..<candidateCellCount {
-        let candidateCellIndex = Int.random(in: 0..<totalCellCount, using: &randomGenerator)
-        let occupancy = spatialIndex.colliderIndicesByCellIndex[candidateCellIndex].count
-        let neighboringOccupancy = spatialIndex.neighboringOccupancy(around: candidateCellIndex)
-
-        guard neighboringOccupancy > 0 else { continue }
-
-        let openScore = 1 / Double(occupancy + 1)
-        let pocketScore = min(Double(neighboringOccupancy), 8) / 8
-        let lateOpenPocketWeight = 0.45 + min(1, max(0, placedProgress)) * 0.55
-        let jitter = Double.random(in: 0..<0.08, using: &randomGenerator)
-        let score = openScore * lateOpenPocketWeight + pocketScore * (1 - lateOpenPocketWeight) + jitter
-
-        if score > preferredCellScore {
-          preferredCellIndex = candidateCellIndex
-          preferredCellScore = score
-        }
-      }
-
-      guard let preferredCellIndex,
-            let point = spatialIndex.randomPoint(
-              inCellAt: preferredCellIndex,
-              cellSize: cellSize,
-              tileSize: size,
-              using: &randomGenerator,
-            )
-      else { continue }
-
-      if let region, region.contains(point) == false {
-        continue
-      }
-      if let alphaMaskContains, alphaMaskContains(point) == false {
-        diagnostics?.centerPointMaskRejects += 1
-        continue
-      }
-      return point
-    }
-
-    return nil
-  }
-
-  private static func occupancyBiasedPoint(
-    in size: CGSize,
-    region: TesseraResolvedPolygonRegion?,
-    alphaMaskContains: ((CGPoint) -> Bool)?,
-    spatialIndex: OrganicSpatialIndex,
-    cellSize: CGFloat,
-    diagnostics: ShapePlacementCollision.Diagnostics?,
-    using randomGenerator: inout some RandomNumberGenerator,
-  ) -> CGPoint? {
-    let candidateCellCount = min(4, spatialIndex.colliderIndicesByCellIndex.count)
-    guard candidateCellCount > 0 else { return nil }
-
-    for _ in 0..<4 {
-      var preferredCellIndex: Int?
-      var preferredCellOccupancy = Int.max
-
-      for _ in 0..<candidateCellCount {
-        let candidateCellIndex = Int.random(
-          in: 0..<spatialIndex.colliderIndicesByCellIndex.count,
-          using: &randomGenerator,
-        )
-        let occupancy = spatialIndex.colliderIndicesByCellIndex[candidateCellIndex].count
-        if occupancy < preferredCellOccupancy {
-          preferredCellIndex = candidateCellIndex
-          preferredCellOccupancy = occupancy
-        }
-      }
-
-      guard let preferredCellIndex,
-            let point = spatialIndex.randomPoint(
-              inCellAt: preferredCellIndex,
-              cellSize: cellSize,
-              tileSize: size,
-              using: &randomGenerator,
-            )
-      else { continue }
-
-      if let region, region.contains(point) == false {
-        continue
-      }
-      if let alphaMaskContains, alphaMaskContains(point) == false {
-        diagnostics?.centerPointMaskRejects += 1
-        continue
-      }
-      return point
-    }
-
-    return nil
   }
 
   private static func randomPoint(

@@ -22,11 +22,17 @@ public enum TesseraPlacement: Sendable {
   public typealias OrganicFillStrategy = PlacementModel.OrganicFillStrategy
   /// Shared steering field type.
   public typealias SteeringField = PlacementModel.SteeringField
+  /// Generalized lattice placement configuration type.
+  public typealias Lattice = PlacementModel.Lattice
+  /// Lattice steering controls.
+  public typealias LatticeSteering = PlacementModel.LatticeSteering
 
   /// Organic placement.
   case organic(Organic)
   /// Grid placement.
   case grid(Grid)
+  /// Generalized geometric lattice placement with symmetry groups, discrete transforms, and subdivision.
+  case lattice(Lattice)
 
   /// Public grid placement options.
   ///
@@ -382,6 +388,7 @@ public extension TesseraPlacement {
     maximumCount: Int = 512,
     steering: OrganicSteering = .none,
     fillStrategy: OrganicFillStrategy = .rejection,
+    relaxationIterations: Int = 0,
     showsCollisionOverlay: Bool = false,
   ) -> TesseraPlacement {
     .organic(
@@ -392,6 +399,7 @@ public extension TesseraPlacement {
         maximumSymbolCount: maximumCount,
         steering: steering,
         fillStrategy: fillStrategy,
+        relaxationIterations: relaxationIterations,
         showsCollisionOverlay: showsCollisionOverlay,
       ),
     )

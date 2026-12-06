@@ -14,6 +14,11 @@ public struct Pattern: @unchecked Sendable {
   public var placement: TesseraPlacement
   /// Mosaic definitions rendered natively as part of the pattern.
   public var mosaics: [Mosaic]
+  /// Additional composable pattern layers rendered alongside the base layer.
+  ///
+  /// Layers can place independently (ideal for plaid, argyle, stripes + dots, Memphis) or pack
+  /// around symbols placed by previous layers (`.avoidPreviousLayers`).
+  public var additionalLayers: [PatternLayer]
   /// Offset applied to all generated symbols before wrapping.
   public var offset: CGSize
 
@@ -34,12 +39,42 @@ public struct Pattern: @unchecked Sendable {
     symbols: [Symbol],
     placement: TesseraPlacement = .organic(),
     mosaics: [Mosaic] = [],
+    additionalLayers: [PatternLayer] = [],
     offset: CGSize = .zero,
   ) {
     self.symbols = symbols
     self.placement = placement
     self.mosaics = mosaics
+    self.additionalLayers = additionalLayers
     self.offset = offset
+  }
+
+  /// Creates a multi-layer pattern from an ordered stack of `PatternLayer` values.
+  ///
+  /// Example:
+  /// ```swift
+  /// let pattern = Pattern(layers: [
+  ///   PatternLayer(symbols: [hero], placement: .organic(density: 0.3)),
+  ///   PatternLayer(symbols: [filler], placement: .organic(density: 0.85, fillStrategy: .dense), interaction:
+  /// .avoidPreviousLayers),
+  /// ])
+  /// ```
+  public init(
+    layers: [PatternLayer],
+    mosaics: [Mosaic] = [],
+  ) {
+    if let first = layers.first, first.opacity >= 1, first.zIndex == 0 {
+      symbols = first.symbols
+      placement = first.placement
+      offset = first.offset
+      additionalLayers = Array(layers.dropFirst())
+    } else {
+      symbols = []
+      placement = .organic()
+      offset = .zero
+      additionalLayers = layers
+    }
+    self.mosaics = mosaics
   }
 
   /// Generates a random non-zero seed.

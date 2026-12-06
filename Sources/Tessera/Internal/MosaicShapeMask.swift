@@ -270,19 +270,22 @@ struct MosaicShapeMask: PlacementMask, Sendable {
       }
     }
 
-    let candidatePolygonIndices: [Int]
-    if let cellIndex = broadPhaseIndex.cellIndex(for: point) {
-      let indexedCandidates = broadPhaseIndex.polygonIndicesByCell[cellIndex]
-      candidatePolygonIndices = indexedCandidates.isEmpty ? Array(polygons.indices) : indexedCandidates
-    } else {
-      candidatePolygonIndices = Array(polygons.indices)
+    // Broad-phase index covers every polygon's full bounding box.
+    // An empty cell guarantees no polygon's bounding box covers `point`.
+    guard let cellIndex = broadPhaseIndex.cellIndex(for: point) else {
+      return false
+    }
+
+    let candidatePolygonIndices = broadPhaseIndex.polygonIndicesByCell[cellIndex]
+    guard candidatePolygonIndices.isEmpty == false else {
+      return false
     }
 
     for polygonIndex in candidatePolygonIndices {
       let polygon = polygons[polygonIndex]
       guard polygon.bounds.contains(point) else { continue }
 
-      if Self.contains(point, inPolygon: polygon.points) {
+      if Self.contains(point, inConvexPolygon: polygon.points) {
         return true
       }
     }
@@ -369,56 +372,39 @@ struct MosaicShapeMask: PlacementMask, Sendable {
     )
   }
 
-  private static func contains(_ point: CGPoint, inPolygon polygon: [CGPoint]) -> Bool {
-    guard polygon.count >= 3 else { return false }
+  /// Fast point-in-convex-polygon test using edge cross products (zero division, zero `hypot`).
+  /// All `MosaicShapeMask` polygons come from `CollisionMath.polygons(for:)` and are guaranteed convex.
+  private static func contains(_ point: CGPoint, inConvexPolygon polygon: [CGPoint]) -> Bool {
+    let count = polygon.count
+    guard count >= 3 else { return false }
 
-    var isInside = false
-    var previousPoint = polygon[polygon.count - 1]
-
-    for currentPoint in polygon {
-      if isPoint(point, onSegmentFrom: previousPoint, to: currentPoint) {
-        return true
-      }
-
-      let intersects = ((currentPoint.y > point.y) != (previousPoint.y > point.y))
-      if intersects {
-        let denominator = previousPoint.y - currentPoint.y
-        if denominator != 0 {
-          let intersectionX = (previousPoint.x - currentPoint.x) * (point.y - currentPoint.y) / denominator +
-            currentPoint.x
-          if point.x < intersectionX {
-            isInside.toggle()
-          }
-        }
-      }
-
-      previousPoint = currentPoint
-    }
-
-    return isInside
-  }
-
-  private static func isPoint(
-    _ point: CGPoint,
-    onSegmentFrom start: CGPoint,
-    to end: CGPoint,
-  ) -> Bool {
     let epsilon: CGFloat = 0.000_1
-    let deltaX = end.x - start.x
-    let deltaY = end.y - start.y
-    let segmentLengthSquared = deltaX * deltaX + deltaY * deltaY
-    guard segmentLengthSquared > epsilon else {
-      return hypot(point.x - start.x, point.y - start.y) <= epsilon
+    var hasPositive = false
+    var hasNegative = false
+    var previous = polygon[count - 1]
+
+    for current in polygon {
+      let edgeX = current.x - previous.x
+      let edgeY = current.y - previous.y
+      let cross = edgeX * (point.y - previous.y) - edgeY * (point.x - previous.x)
+      // Scale tolerance by edge length magnitude approximation to remain consistent across polygon sizes.
+      let edgeScale = max(abs(edgeX) + abs(edgeY), 1)
+      let tolerance = epsilon * edgeScale
+      if cross > tolerance {
+        if hasNegative {
+          return false
+        }
+        hasPositive = true
+      } else if cross < -tolerance {
+        if hasPositive {
+          return false
+        }
+        hasNegative = true
+      }
+      previous = current
     }
 
-    let t = ((point.x - start.x) * deltaX + (point.y - start.y) * deltaY) / segmentLengthSquared
-    guard t >= -epsilon, t <= 1 + epsilon else { return false }
-
-    let projection = CGPoint(
-      x: start.x + t * deltaX,
-      y: start.y + t * deltaY,
-    )
-    return hypot(point.x - projection.x, point.y - projection.y) <= epsilon
+    return true
   }
 
   private static func bounds(for points: [CGPoint]) -> CGRect? {

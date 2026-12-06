@@ -26,6 +26,18 @@ extension DemoDestination {
       denseOrganicView()
     case .denseOrganicRegion:
       denseOrganicRegionView()
+    case .blueNoiseOrganic:
+      blueNoiseOrganicView()
+    case .wallpaperSymmetryExplorer:
+      wallpaperSymmetryExplorerView()
+    case .latticeGeometries:
+      latticeGeometriesView()
+    case .multiScaleTruchet:
+      multiScaleTruchetView()
+    case .matrixWeaving:
+      matrixWeavingView()
+    case .multiLayerPattern:
+      multiLayerPatternView()
     case .choiceSymbols:
       choiceSymbolsView()
     case .choiceIndexSequence:
@@ -48,6 +60,10 @@ extension DemoDestination {
       gridRadialRotationView()
     case .gridRotationGradient:
       gridRotationGradientView()
+    case .seamlessWaveField:
+      seamlessWaveFieldView()
+    case .seamlessNoiseFlow:
+      seamlessNoiseFlowView()
     case .collisionShapeEditor:
       collisionShapeEditorView()
     }

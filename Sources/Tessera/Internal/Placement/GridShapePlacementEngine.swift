@@ -208,6 +208,21 @@ enum GridShapePlacementEngine {
     let polygonCache: [UUID: [CollisionPolygon]] = renderableLeafDescriptors.reduce(into: [:]) { cache, symbol in
       cache[symbol.id] = CollisionMath.polygons(for: symbol.collisionShape)
     }
+    let scaleMultiplierEvaluator = ShapePlacementSteering.evaluator(
+      for: configuration.steering.scaleMultiplier,
+      canvasSize: size,
+      defaultValue: 1,
+    )
+    let rotationMultiplierEvaluator = ShapePlacementSteering.evaluator(
+      for: configuration.steering.rotationMultiplier,
+      canvasSize: size,
+      defaultValue: 1,
+    )
+    let rotationOffsetDegreesEvaluator = ShapePlacementSteering.evaluator(
+      for: configuration.steering.rotationOffsetDegrees,
+      canvasSize: size,
+      defaultValue: 0,
+    )
 
     var placedDescriptors: [PlacedSymbolDescriptor] = []
     placedDescriptors.reserveCapacity(totalCellCount)
@@ -218,7 +233,9 @@ enum GridShapePlacementEngine {
       let absoluteRowIndex = resolvedGrid.absoluteRowIndex(forVisibleRowIndex: visibleRowIndex)
 
       for visibleColumnIndex in 0..<resolvedGrid.columnCount {
-        if Task.isCancelled { return placedDescriptors }
+        if Task.isCancelled {
+          return placedDescriptors
+        }
 
         let absoluteColumnIndex = resolvedGrid.absoluteColumnIndex(forVisibleColumnIndex: visibleColumnIndex)
         let gridIndex = cellIndexInGrid(
@@ -260,6 +277,9 @@ enum GridShapePlacementEngine {
               pinnedIndices: pinnedIndices,
               wrapOffsets: wrapOffsets,
               polygonCache: polygonCache,
+              scaleMultiplierEvaluator: scaleMultiplierEvaluator,
+              rotationMultiplierEvaluator: rotationMultiplierEvaluator,
+              rotationOffsetDegreesEvaluator: rotationOffsetDegreesEvaluator,
               clipRect: clipRect,
               diagnostics: diagnostics,
               choiceSequenceState: &choiceSequenceState,
@@ -359,6 +379,9 @@ enum GridShapePlacementEngine {
           phaseCellSize: resolvedGrid.cellSize,
           positionOrigin: placementRect.origin,
           steering: configuration.steering,
+          scaleMultiplierEvaluator: scaleMultiplierEvaluator,
+          rotationMultiplierEvaluator: rotationMultiplierEvaluator,
+          rotationOffsetDegreesEvaluator: rotationOffsetDegreesEvaluator,
           canvasSize: size,
           edgeBehavior: edgeBehavior,
           region: region,
@@ -405,6 +428,9 @@ enum GridShapePlacementEngine {
     pinnedIndices: [Int],
     wrapOffsets: [CGPoint],
     polygonCache: [UUID: [CollisionPolygon]],
+    scaleMultiplierEvaluator: ShapePlacementSteering.Evaluator?,
+    rotationMultiplierEvaluator: ShapePlacementSteering.Evaluator?,
+    rotationOffsetDegreesEvaluator: ShapePlacementSteering.Evaluator?,
     clipRect: CGRect?,
     diagnostics: ShapePlacementCollision.Diagnostics?,
     choiceSequenceState: inout ShapePlacementEngine.ChoiceSequenceState,
@@ -495,6 +521,9 @@ enum GridShapePlacementEngine {
           phaseCellSize: localResolvedGrid.cellSize,
           positionOrigin: localPositionOrigin,
           steering: configuration.steering,
+          scaleMultiplierEvaluator: scaleMultiplierEvaluator,
+          rotationMultiplierEvaluator: rotationMultiplierEvaluator,
+          rotationOffsetDegreesEvaluator: rotationOffsetDegreesEvaluator,
           canvasSize: canvasSize,
           edgeBehavior: edgeBehavior,
           region: region,
@@ -536,6 +565,9 @@ enum GridShapePlacementEngine {
     phaseCellSize: CGSize,
     positionOrigin: CGPoint,
     steering: PlacementModel.GridSteering,
+    scaleMultiplierEvaluator: ShapePlacementSteering.Evaluator?,
+    rotationMultiplierEvaluator: ShapePlacementSteering.Evaluator?,
+    rotationOffsetDegreesEvaluator: ShapePlacementSteering.Evaluator?,
     canvasSize: CGSize,
     edgeBehavior: TesseraEdgeBehavior,
     region: TesseraResolvedPolygonRegion?,
@@ -614,30 +646,15 @@ enum GridShapePlacementEngine {
 
     let scaleMultiplier = max(
       0,
-      ShapePlacementSteering.value(
-        for: steering.scaleMultiplier,
-        position: position,
-        canvasSize: canvasSize,
-        defaultValue: 1,
-      ),
+      scaleMultiplierEvaluator?.value(at: position) ?? 1,
     )
     let baseScale = selectedRenderSymbol.resolvedScaleRange.lowerBound
     let scale = max(0, baseScale * scaleMultiplier)
     let rotationMultiplier = max(
       0,
-      ShapePlacementSteering.value(
-        for: steering.rotationMultiplier,
-        position: position,
-        canvasSize: canvasSize,
-        defaultValue: 1,
-      ),
+      rotationMultiplierEvaluator?.value(at: position) ?? 1,
     )
-    let rotationOffsetDegrees = ShapePlacementSteering.value(
-      for: steering.rotationOffsetDegrees,
-      position: position,
-      canvasSize: canvasSize,
-      defaultValue: 0,
-    )
+    let rotationOffsetDegrees = rotationOffsetDegreesEvaluator?.value(at: position) ?? 0
     let rotationOffsetRadians = rotationOffsetDegrees * Double.pi / 180
     let rotationRadians = baseRotationRadians * rotationMultiplier + rotationOffsetRadians
 
@@ -647,6 +664,8 @@ enum GridShapePlacementEngine {
       rotation: CGFloat(rotationRadians),
       scale: CGFloat(scale),
     )
+    let candidateBasis = CollisionTransformBasis(transform: candidateTransform)
+    let candidateBoundingRadius = selectedRenderSymbol.boundingRadius(atScale: candidateTransform.scale)
 
     if let finiteCanvasRect,
        let finiteCanvasPolygons,
@@ -654,7 +673,7 @@ enum GridShapePlacementEngine {
        placementIntersectsFiniteCanvas(
          polygons: selectedPolygons,
          collisionTransform: candidateTransform,
-         boundingRadius: candidateCollisionShape.boundingRadius(atScale: candidateTransform.scale),
+         boundingRadius: candidateBoundingRadius,
          finiteCanvasRect: finiteCanvasRect,
          finiteCanvasPolygons: finiteCanvasPolygons,
          finiteCanvasTransform: finiteCanvasTransform,
@@ -666,10 +685,11 @@ enum GridShapePlacementEngine {
       let maskValidation = ShapePlacementMaskConstraint.validationResult(
         alphaMask,
         collisionTransform: candidateTransform,
+        transformBasis: candidateBasis,
         polygons: selectedPolygons,
         mode: maskConstraintMode,
         centerAlreadyValidated: true,
-        boundingRadius: candidateCollisionShape.boundingRadius(atScale: candidateTransform.scale),
+        boundingRadius: candidateBoundingRadius,
       )
       switch maskValidation {
       case .accepted:
@@ -685,6 +705,7 @@ enum GridShapePlacementEngine {
       let maskValidation = ShapePlacementMaskConstraint.validationResult(
         contains: maskContains,
         collisionTransform: candidateTransform,
+        transformBasis: candidateBasis,
         polygons: selectedPolygons,
         mode: maskConstraintMode,
         centerAlreadyValidated: true,
@@ -704,8 +725,9 @@ enum GridShapePlacementEngine {
     let candidateCollision = ShapePlacementCollision.PlacementCandidate(
       collisionShape: candidateCollisionShape,
       collisionTransform: candidateTransform,
+      transformBasis: candidateBasis,
       polygons: selectedPolygons,
-      boundingRadius: candidateCollisionShape.boundingRadius(atScale: candidateTransform.scale),
+      boundingRadius: candidateBoundingRadius,
       minimumSpacing: 0,
     )
 

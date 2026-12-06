@@ -73,6 +73,19 @@ enum ShapePlacementEngine {
         maskConstraintMode: maskConstraintMode,
         diagnostics: diagnostics,
       )
+    case let .lattice(latticeConfiguration):
+      LatticeShapePlacementEngine.placeSymbolDescriptors(
+        in: size,
+        symbolDescriptors: symbolDescriptors,
+        pinnedSymbolDescriptors: pinnedSymbolDescriptors,
+        edgeBehavior: edgeBehavior,
+        configuration: latticeConfiguration,
+        region: region,
+        alphaMask: alphaMask,
+        placementBounds: gridPlacementBounds,
+        maskConstraintMode: maskConstraintMode,
+        diagnostics: diagnostics,
+      )
     }
 
     return ShapePlacementOrdering.normalized(placedDescriptors)
@@ -85,7 +98,7 @@ enum ShapePlacementEngine {
     switch placement {
     case let .organic(organicConfiguration):
       symbol.scaleRange ?? organicConfiguration.baseScaleRange
-    case .grid:
+    case .grid, .lattice:
       symbol.scaleRange ?? 1...1
     }
   }

@@ -16,6 +16,26 @@ extension ShapePlacementEngine {
       var resolvedScaleRange: ClosedRange<Double>
       /// The collision shape used for overlap testing.
       var collisionShape: CollisionShape
+      /// Precomputed unscaled bounding radius to avoid allocating polygon arrays inside hot placement loops.
+      var unscaledBoundingRadius: CGFloat
+
+      init(
+        id: UUID,
+        allowedRotationRangeDegrees: ClosedRange<Double>,
+        resolvedScaleRange: ClosedRange<Double>,
+        collisionShape: CollisionShape,
+      ) {
+        self.id = id
+        self.allowedRotationRangeDegrees = allowedRotationRangeDegrees
+        self.resolvedScaleRange = resolvedScaleRange
+        self.collisionShape = collisionShape
+        unscaledBoundingRadius = collisionShape.boundingRadius(atScale: 1)
+      }
+
+      @inline(__always)
+      func boundingRadius(atScale scale: CGFloat) -> CGFloat {
+        unscaledBoundingRadius * scale
+      }
     }
 
     /// The unique identifier for the symbol.
@@ -74,6 +94,12 @@ extension ShapePlacementEngine {
     var rotationRadians: Double
     /// The final scale of the symbol.
     var scale: CGFloat
+    /// Horizontal axis scale/flip multiplier (`1` normal, `-1` mirrored horizontally).
+    var scaleX: CGFloat = 1
+    /// Vertical axis scale/flip multiplier (`1` normal, `-1` mirrored vertically).
+    var scaleY: CGFloat = 1
+    /// Per-instance opacity multiplier (`0...1`).
+    var opacity: Double = 1
     /// Optional render-time clip rectangle in tile coordinates.
     var clipRect: CGRect?
     /// The collision shape used for overlap testing.
@@ -97,10 +123,32 @@ extension ShapePlacementEngine {
     var collisionTransform: CollisionTransform
     /// The precomputed polygons for the collision shape.
     var polygons: [CollisionPolygon]
+    /// Cached world-space collision geometry computed once at placement acceptance.
+    var worldGeometry: PreparedCollisionGeometry
     /// The maximum radius of the shape at the applied scale.
     var boundingRadius: CGFloat
     /// Local spacing requirement used for pairwise spacing checks.
     var minimumSpacing: CGFloat
+
+    init(
+      collisionShape: CollisionShape,
+      collisionTransform: CollisionTransform,
+      polygons: [CollisionPolygon],
+      boundingRadius: CGFloat,
+      minimumSpacing: CGFloat,
+      worldGeometry: PreparedCollisionGeometry? = nil,
+    ) {
+      self.collisionShape = collisionShape
+      self.collisionTransform = collisionTransform
+      self.polygons = polygons
+      self.boundingRadius = boundingRadius
+      self.minimumSpacing = minimumSpacing
+      self.worldGeometry = worldGeometry ?? CollisionMath.prepareWorldGeometry(
+        for: collisionShape,
+        transform: collisionTransform,
+        polygons: polygons,
+      )
+    }
   }
 
   /// Identifies a cell in the spatial grid used by organic placement.
@@ -218,6 +266,9 @@ extension ShapePlacementEngine.PlacedSymbolDescriptor {
     position: CGPoint,
     rotationRadians: Double,
     scale: CGFloat,
+    scaleX: CGFloat = 1,
+    scaleY: CGFloat = 1,
+    opacity: Double = 1,
     clipRect: CGRect? = nil,
     collisionShape: CollisionShape,
   ) {
@@ -229,6 +280,9 @@ extension ShapePlacementEngine.PlacedSymbolDescriptor {
       position: position,
       rotationRadians: rotationRadians,
       scale: scale,
+      scaleX: scaleX,
+      scaleY: scaleY,
+      opacity: opacity,
       clipRect: clipRect,
       collisionShape: collisionShape,
     )

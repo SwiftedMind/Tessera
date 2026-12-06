@@ -43,7 +43,20 @@ struct SnapshotPlacementDescriptor: Hashable {
   var position: CGPoint
   var rotationRadians: Double
   var scale: CGFloat
+  var scaleX: CGFloat = 1
+  var scaleY: CGFloat = 1
+  var opacity: Double = 1
   var clipRect: CGRect?
+}
+
+/// One resolved composable pattern layer rendered alongside the base layer.
+struct SnapshotPatternLayer: Identifiable, @unchecked Sendable {
+  var id: UUID
+  var symbols: [Symbol]
+  var placements: [SnapshotPlacementDescriptor]
+  var offset: CGSize
+  var opacity: Double
+  var zIndex: Double
 }
 
 /// One resolved mosaic render layer inside a snapshot.
@@ -76,6 +89,7 @@ struct SnapshotRenderModel {
   var baseSymbols: [Symbol]
   var basePlacements: [SnapshotPlacementDescriptor]
   var baseOffset: CGSize
+  var additionalLayers: [SnapshotPatternLayer] = []
   var mosaics: [SnapshotMosaicLayer]
   var pinnedSymbols: [PinnedSymbol]
   var resolvedRegion: TesseraResolvedPolygonRegion?
