@@ -78,20 +78,6 @@ public struct TesseraSnapshot: @unchecked Sendable {
 
   var requestKey: SnapshotRequestKey
   var renderModel: SnapshotRenderModel
-
-  init(
-    mode: Mode,
-    size: CGSize,
-    fingerprint: TesseraFingerprint,
-    requestKey: SnapshotRequestKey,
-    renderModel: SnapshotRenderModel,
-  ) {
-    self.mode = mode
-    self.size = size
-    self.fingerprint = fingerprint
-    self.requestKey = requestKey
-    self.renderModel = renderModel
-  }
 }
 
 /// Renders a precomputed `TesseraSnapshot` without re-running placement.
@@ -102,6 +88,8 @@ public struct TesseraSnapshotView: View {
   public var rendersAsynchronously: Bool
   /// Optional debug overlay rendered beneath symbols.
   public var debugOverlay: TesseraDebugOverlay
+  /// Symbols kept at full opacity while all others are dimmed, set through `emphasizingSymbols(_:dimmedOpacity:)`.
+  var symbolEmphasis: SnapshotSymbolEmphasis?
 
   /// Creates a snapshot-backed render view.
   public init(
@@ -121,6 +109,7 @@ public struct TesseraSnapshotView: View {
         snapshot: snapshot,
         rendersAsynchronously: rendersAsynchronously,
         debugOverlay: debugOverlay,
+        symbolEmphasis: symbolEmphasis,
       )
       .frame(width: snapshot.size.width, height: snapshot.size.height)
 
@@ -129,6 +118,7 @@ public struct TesseraSnapshotView: View {
         snapshot: snapshot,
         rendersAsynchronously: rendersAsynchronously,
         debugOverlay: debugOverlay,
+        symbolEmphasis: symbolEmphasis,
       )
       .frame(width: snapshot.size.width, height: snapshot.size.height)
 
@@ -139,11 +129,32 @@ public struct TesseraSnapshotView: View {
           snapshot: snapshot,
           rendersAsynchronously: rendersAsynchronously,
           debugOverlay: debugOverlay,
+          symbolEmphasis: symbolEmphasis,
         )
         .frame(width: tileSize.width, height: tileSize.height),
         rendersAsynchronously: rendersAsynchronously,
       )
     }
+  }
+}
+
+public extension TesseraSnapshotView {
+  /// Returns a copy that dims every symbol except the ones in `symbolIDs`.
+  ///
+  /// A generated placement stays at full opacity when `symbolIDs` contains its drawn leaf symbol or its placed
+  /// choice symbol, the `symbolID` or `placedSymbolID` of a `TesseraSymbolHit`. Pinned symbols match by
+  /// `PinnedSymbol.id`. Pass an empty set to draw every symbol normally.
+  ///
+  /// - Parameters:
+  ///   - symbolIDs: Identifiers of the symbols that stay at full opacity.
+  ///   - dimmedOpacity: Opacity multiplier for all other symbols, clamped to `0...1`.
+  func emphasizingSymbols(_ symbolIDs: Set<UUID>, dimmedOpacity: Double = 0.25) -> TesseraSnapshotView {
+    var view = self
+    view.symbolEmphasis = symbolIDs.isEmpty ? nil : SnapshotSymbolEmphasis(
+      symbolIDs: symbolIDs,
+      dimmedOpacity: dimmedOpacity.isFinite ? max(0, min(dimmedOpacity, 1)) : 1,
+    )
+    return view
   }
 }
 

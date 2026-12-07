@@ -1,3 +1,9 @@
+## [Unreleased]
+
+### Added
+- **Snapshot Hit Testing**: Added `TesseraSnapshot.hitTest(_:)` and `symbolHit(at:)`, which return the topmost symbol drawn at a point in snapshot space, using collision shapes, placement transforms, render clipping, and wrapped copies in repeating tiles. `TesseraSymbolHit` also reports the placed choice symbol and the layer (base, pattern layer, mosaic, or pinned).
+- **Symbol Emphasis**: Added `TesseraSnapshotView.emphasizingSymbols(_:dimmedOpacity:)`, which keeps the given symbols at full opacity and dims all others.
+
 ## [5.0.0]
 
 ### Added

@@ -45,6 +45,7 @@ struct SnapshotStaticCanvasView: View {
   var snapshot: TesseraSnapshot
   var rendersAsynchronously: Bool
   var debugOverlay: TesseraDebugOverlay
+  var symbolEmphasis: SnapshotSymbolEmphasis?
 
   var body: some View {
     let renderModel = snapshot.renderModel
@@ -85,6 +86,7 @@ struct SnapshotStaticCanvasView: View {
       rendersAsynchronously: rendersAsynchronously,
       showsCollisionShapes: showsCollisionShapes,
       highlightedSymbolIDs: highlightedSymbolIDs,
+      symbolEmphasis: symbolEmphasis,
     )
 
     let layered = baseLayer
@@ -102,6 +104,7 @@ struct SnapshotStaticCanvasView: View {
                 rendersAsynchronously: rendersAsynchronously,
                 showsCollisionShapes: showsCollisionShapes,
                 highlightedSymbolIDs: highlightedSymbolIDs,
+                symbolEmphasis: symbolEmphasis,
               )
               .opacity(layer.opacity)
               .zIndex(layer.zIndex)
@@ -133,6 +136,7 @@ struct SnapshotStaticCanvasView: View {
                 rendersAsynchronously: rendersAsynchronously,
                 showsCollisionShapes: showsCollisionShapes,
                 highlightedSymbolIDs: highlightedSymbolIDs,
+                symbolEmphasis: symbolEmphasis,
               )
 
               if mosaic.rendering.clipsToMask {
@@ -167,6 +171,7 @@ struct SnapshotStaticCanvasView: View {
             rendersAsynchronously: rendersAsynchronously,
             showsCollisionShapes: showsCollisionShapes,
             highlightedSymbolIDs: highlightedSymbolIDs,
+            symbolEmphasis: symbolEmphasis,
           )
         }
       }
@@ -194,6 +199,7 @@ private struct SnapshotPinnedCanvasView: View {
   var rendersAsynchronously: Bool
   var showsCollisionShapes: Bool
   var highlightedSymbolIDs: Set<UUID>
+  var symbolEmphasis: SnapshotSymbolEmphasis?
 
   var body: some View {
     SnapshotPlacementCanvasView(
@@ -207,6 +213,7 @@ private struct SnapshotPinnedCanvasView: View {
       rendersAsynchronously: rendersAsynchronously,
       showsCollisionShapes: showsCollisionShapes,
       highlightedSymbolIDs: highlightedSymbolIDs,
+      symbolEmphasis: symbolEmphasis,
     )
   }
 }
@@ -527,6 +534,7 @@ private struct SnapshotPlacementCanvasView: View {
   var rendersAsynchronously: Bool
   var showsCollisionShapes: Bool
   var highlightedSymbolIDs: Set<UUID>
+  var symbolEmphasis: SnapshotSymbolEmphasis?
 
   var body: some View {
     let orderedRenderEntries = makeOrderedSnapshotRenderEntries(
@@ -617,6 +625,12 @@ private struct SnapshotPlacementCanvasView: View {
             if placedSymbol.opacity < 1 {
               symbolContext.opacity *= max(0, placedSymbol.opacity)
             }
+            if let symbolEmphasis {
+              symbolContext.opacity *= symbolEmphasis.opacity(
+                placedSymbolID: placedSymbol.symbolId,
+                drawnSymbolID: placedSymbol.renderSymbolId,
+              )
+            }
             symbolContext.translateBy(
               x: wrapOffset.x + wrappedOffset.width,
               y: wrapOffset.y + wrappedOffset.height,
@@ -657,6 +671,12 @@ private struct SnapshotPlacementCanvasView: View {
             }
 
             var symbolContext = context
+            if let symbolEmphasis {
+              symbolContext.opacity *= symbolEmphasis.opacity(
+                placedSymbolID: pinnedSymbol.id,
+                drawnSymbolID: pinnedSymbol.id,
+              )
+            }
             symbolContext.translateBy(x: wrapOffset.x, y: wrapOffset.y)
             symbolContext.translateBy(x: resolvedPosition.x, y: resolvedPosition.y)
             symbolContext.rotate(by: pinnedSymbol.rotation)
@@ -722,12 +742,27 @@ private struct SnapshotPlacementCanvasView: View {
   }
 }
 
-private enum SnapshotRenderSymbolKey: Hashable {
+/// Keeps a set of symbols at full opacity and dims every other symbol.
+struct SnapshotSymbolEmphasis: Hashable {
+  /// Placed or drawn symbol identifiers that stay at full opacity.
+  var symbolIDs: Set<UUID>
+  /// Opacity multiplier for every other symbol.
+  var dimmedOpacity: Double
+
+  /// Opacity multiplier for one drawn symbol occurrence.
+  func opacity(placedSymbolID: UUID, drawnSymbolID: UUID) -> Double {
+    symbolIDs.contains(placedSymbolID) || symbolIDs.contains(drawnSymbolID) ? 1 : dimmedOpacity
+  }
+}
+
+/// Canvas symbol tag for a generated leaf symbol or a pinned symbol.
+enum SnapshotRenderSymbolKey: Hashable {
   case generated(UUID)
   case pinned(UUID)
 }
 
-private enum SnapshotRenderEntry {
+/// One generated placement or pinned symbol in a layer's draw list.
+enum SnapshotRenderEntry {
   case generated(SnapshotPlacementDescriptor, placementSequence: Int)
   case pinned(PinnedSymbol, sourceOrder: Int)
 
@@ -760,7 +795,10 @@ private enum SnapshotRenderEntry {
   }
 }
 
-private func makeOrderedSnapshotRenderEntries(
+/// Merges a layer's placements and pinned symbols into back-to-front draw order.
+///
+/// Rendering and hit testing both use this order, so the topmost hit is the symbol drawn last.
+func makeOrderedSnapshotRenderEntries(
   placements: [SnapshotPlacementDescriptor],
   pinnedSymbols: [PinnedSymbol],
 ) -> [SnapshotRenderEntry] {
