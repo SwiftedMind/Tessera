@@ -22,14 +22,6 @@ enum LatticeShapePlacementEngine {
     var subIndex: Int
   }
 
-  private struct SymmetryTransform {
-    var dx: Double
-    var dy: Double
-    var rotationDegrees: Double
-    var flipX: Bool
-    var flipY: Bool
-  }
-
   /// Generates placed symbol descriptors for a generalized lattice configuration.
   static func placeSymbolDescriptors(
     in size: CGSize,
@@ -43,8 +35,7 @@ enum LatticeShapePlacementEngine {
     maskConstraintMode: ShapePlacementMaskConstraint.Mode = .sampledCollisionGeometry,
     diagnostics: ShapePlacementCollision.Diagnostics? = nil,
   ) -> [PlacedSymbolDescriptor] {
-    guard size.width > 0, size.height > 0 else { return [] }
-    guard symbolDescriptors.isEmpty == false else { return [] }
+    guard size.width > 0, size.height > 0, symbolDescriptors.isEmpty == false else { return [] }
 
     let placementRect = resolvedPlacementRect(in: size, placementBounds: placementBounds)
     let resolvedGrid = resolveLatticeGrid(
@@ -128,10 +119,7 @@ enum LatticeShapePlacementEngine {
     }
     let wrapOffsets = ShapePlacementWrapping.wrapOffsets(for: size, edgeBehavior: edgeBehavior)
     let maskContains = alphaMask.map { PlacementMaskContainment.containsFunction(for: $0) }
-    let symmetryCopies = symmetryTransforms(
-      for: configuration.symmetry,
-      spread: configuration.symmetrySpread,
-    )
+    let symmetryCopies = configuration.symmetry.transforms(spread: configuration.symmetrySpread)
     let symmetryScale = configuration.symmetry == .none ? 1.0 : configuration.symmetryScale
 
     var placed: [PlacedSymbolDescriptor] = []
@@ -746,210 +734,6 @@ enum LatticeShapePlacementEngine {
           subIndex: 0,
         ),
       )
-    }
-  }
-
-  // MARK: - 17 Wallpaper Symmetry Groups
-
-  private static func symmetryTransforms(
-    for symmetry: WallpaperSymmetry,
-    spread s: Double,
-  ) -> [SymmetryTransform] {
-    switch symmetry {
-    case .none:
-      return [.init(dx: 0, dy: 0, rotationDegrees: 0, flipX: false, flipY: false)]
-
-    case .halfTurn:
-      return [
-        .init(dx: -s, dy: -s, rotationDegrees: 0, flipX: false, flipY: false),
-        .init(dx: s, dy: s, rotationDegrees: 180, flipX: false, flipY: false),
-      ]
-
-    case .mirrorX:
-      return [
-        .init(dx: -s, dy: 0, rotationDegrees: 0, flipX: false, flipY: false),
-        .init(dx: s, dy: 0, rotationDegrees: 0, flipX: true, flipY: false),
-      ]
-
-    case .mirrorY:
-      return [
-        .init(dx: 0, dy: -s, rotationDegrees: 0, flipX: false, flipY: false),
-        .init(dx: 0, dy: s, rotationDegrees: 0, flipX: false, flipY: true),
-      ]
-
-    case .glideX:
-      return [
-        .init(dx: -s, dy: -s, rotationDegrees: 0, flipX: false, flipY: false),
-        .init(dx: s, dy: s, rotationDegrees: 0, flipX: false, flipY: true),
-      ]
-
-    case .glideY:
-      return [
-        .init(dx: -s, dy: -s, rotationDegrees: 0, flipX: false, flipY: false),
-        .init(dx: s, dy: s, rotationDegrees: 0, flipX: true, flipY: false),
-      ]
-
-    case .centeredMirror:
-      return [
-        .init(dx: -s * 0.7, dy: -s, rotationDegrees: 0, flipX: false, flipY: false),
-        .init(dx: s * 0.7, dy: -s, rotationDegrees: 0, flipX: true, flipY: false),
-        .init(dx: 0.5 - s * 0.7, dy: s, rotationDegrees: 0, flipX: false, flipY: false),
-        .init(dx: -0.5 + s * 0.7, dy: s, rotationDegrees: 0, flipX: true, flipY: false),
-      ]
-
-    case .mirrorXY:
-      return [
-        .init(dx: -s, dy: -s, rotationDegrees: 0, flipX: false, flipY: false),
-        .init(dx: s, dy: -s, rotationDegrees: 0, flipX: true, flipY: false),
-        .init(dx: -s, dy: s, rotationDegrees: 0, flipX: false, flipY: true),
-        .init(dx: s, dy: s, rotationDegrees: 0, flipX: true, flipY: true),
-      ]
-
-    case .mirrorGlide:
-      return [
-        .init(dx: -s, dy: -s, rotationDegrees: 0, flipX: false, flipY: false),
-        .init(dx: s, dy: -s, rotationDegrees: 0, flipX: true, flipY: false),
-        .init(dx: -s, dy: s, rotationDegrees: 180, flipX: true, flipY: false),
-        .init(dx: s, dy: s, rotationDegrees: 180, flipX: false, flipY: false),
-      ]
-
-    case .doubleGlide:
-      return [
-        .init(dx: -s, dy: -s, rotationDegrees: 0, flipX: false, flipY: false),
-        .init(dx: s, dy: s, rotationDegrees: 180, flipX: false, flipY: false),
-        .init(dx: s, dy: -s, rotationDegrees: 0, flipX: true, flipY: false),
-        .init(dx: -s, dy: s, rotationDegrees: 0, flipX: false, flipY: true),
-      ]
-
-    case .centeredMirrorXY:
-      let inner = s * 0.65
-      return [
-        .init(dx: -inner, dy: -inner, rotationDegrees: 0, flipX: false, flipY: false),
-        .init(dx: inner, dy: -inner, rotationDegrees: 0, flipX: true, flipY: false),
-        .init(dx: -inner, dy: inner, rotationDegrees: 0, flipX: false, flipY: true),
-        .init(dx: inner, dy: inner, rotationDegrees: 0, flipX: true, flipY: true),
-        .init(dx: 0.5 - inner, dy: 0.5 - inner, rotationDegrees: 0, flipX: false, flipY: false),
-        .init(dx: 0.5 + inner, dy: 0.5 - inner, rotationDegrees: 0, flipX: true, flipY: false),
-        .init(dx: 0.5 - inner, dy: 0.5 + inner, rotationDegrees: 0, flipX: false, flipY: true),
-        .init(dx: 0.5 + inner, dy: 0.5 + inner, rotationDegrees: 0, flipX: true, flipY: true),
-      ]
-
-    case .pinwheel4:
-      return (0..<4).map { k in
-        let angleDeg = Double(k) * 90
-        let rad = angleDeg * Double.pi / 180
-        return SymmetryTransform(
-          dx: cos(rad) * s,
-          dy: sin(rad) * s,
-          rotationDegrees: angleDeg,
-          flipX: false,
-          flipY: false,
-        )
-      }
-
-    case .kaleidoscope4:
-      var transforms: [SymmetryTransform] = []
-      transforms.reserveCapacity(8)
-      for k in 0..<4 {
-        let baseDeg = Double(k) * 90
-        let a1 = (baseDeg + 22.5) * Double.pi / 180
-        let a2 = (baseDeg - 22.5) * Double.pi / 180
-        transforms.append(.init(dx: cos(a1) * s, dy: sin(a1) * s, rotationDegrees: baseDeg, flipX: false, flipY: false))
-        transforms.append(.init(dx: cos(a2) * s, dy: sin(a2) * s, rotationDegrees: baseDeg, flipX: true, flipY: false))
-      }
-      return transforms
-
-    case .pinwheelMirror4:
-      var transforms: [SymmetryTransform] = []
-      transforms.reserveCapacity(8)
-      let inner = s * 0.7
-      for k in 0..<4 {
-        let angleDeg = Double(k) * 90
-        let rad = angleDeg * Double.pi / 180
-        transforms.append(.init(
-          dx: cos(rad) * inner,
-          dy: sin(rad) * inner,
-          rotationDegrees: angleDeg,
-          flipX: false,
-          flipY: false,
-        ))
-        transforms.append(.init(
-          dx: 0.5 + cos(rad) * inner,
-          dy: 0.5 + sin(rad) * inner,
-          rotationDegrees: angleDeg,
-          flipX: true,
-          flipY: false,
-        ))
-      }
-      return transforms
-
-    case .triad3:
-      return (0..<3).map { k in
-        let angleDeg = Double(k) * 120
-        let rad = angleDeg * Double.pi / 180
-        return SymmetryTransform(
-          dx: cos(rad) * s,
-          dy: sin(rad) * s,
-          rotationDegrees: angleDeg,
-          flipX: false,
-          flipY: false,
-        )
-      }
-
-    case .triadMirror3:
-      var transforms: [SymmetryTransform] = []
-      transforms.reserveCapacity(6)
-      for k in 0..<3 {
-        let baseDeg = Double(k) * 120
-        let a1 = (baseDeg + 25) * Double.pi / 180
-        let a2 = (baseDeg - 25) * Double.pi / 180
-        transforms.append(.init(dx: cos(a1) * s, dy: sin(a1) * s, rotationDegrees: baseDeg, flipX: false, flipY: false))
-        transforms.append(.init(dx: cos(a2) * s, dy: sin(a2) * s, rotationDegrees: baseDeg, flipX: true, flipY: false))
-      }
-      return transforms
-
-    case .triadGlide3:
-      var transforms: [SymmetryTransform] = []
-      transforms.reserveCapacity(6)
-      for k in 0..<3 {
-        let baseDeg = Double(k) * 120
-        let a1 = baseDeg * Double.pi / 180
-        let a2 = (baseDeg + 60) * Double.pi / 180
-        transforms.append(.init(dx: cos(a1) * s, dy: sin(a1) * s, rotationDegrees: baseDeg, flipX: false, flipY: false))
-        transforms.append(.init(
-          dx: cos(a2) * s,
-          dy: sin(a2) * s,
-          rotationDegrees: baseDeg + 60,
-          flipX: true,
-          flipY: false,
-        ))
-      }
-      return transforms
-
-    case .hex6:
-      return (0..<6).map { k in
-        let angleDeg = Double(k) * 60
-        let rad = angleDeg * Double.pi / 180
-        return SymmetryTransform(
-          dx: cos(rad) * s,
-          dy: sin(rad) * s,
-          rotationDegrees: angleDeg,
-          flipX: false,
-          flipY: false,
-        )
-      }
-
-    case .hexKaleidoscope6:
-      var transforms: [SymmetryTransform] = []
-      transforms.reserveCapacity(12)
-      for k in 0..<6 {
-        let baseDeg = Double(k) * 60
-        let a1 = (baseDeg + 15) * Double.pi / 180
-        let a2 = (baseDeg - 15) * Double.pi / 180
-        transforms.append(.init(dx: cos(a1) * s, dy: sin(a1) * s, rotationDegrees: baseDeg, flipX: false, flipY: false))
-        transforms.append(.init(dx: cos(a2) * s, dy: sin(a2) * s, rotationDegrees: baseDeg, flipX: true, flipY: false))
-      }
-      return transforms
     }
   }
 

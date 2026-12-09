@@ -23,6 +23,7 @@ struct MosaicPlacementPlanner {
   func makeSnapshot(
     onEvent: @Sendable (TesseraComputationEvent) -> Void,
   ) async throws -> TesseraSnapshot {
+    let startedAt = Date().timeIntervalSinceReferenceDate
     let edgeBehavior = resolvedEdgeBehavior(mode: inputs.mode, region: inputs.region)
     let resolvedRegion = inputs.region.resolvedPolygon(in: inputs.resolvedSize)
     let resolvedGlobalAlphaMask: TesseraAlphaMask? = if inputs.region.isAlphaMask {
@@ -88,6 +89,7 @@ struct MosaicPlacementPlanner {
         performanceDiagnostics: SnapshotPerformanceDiagnostics(
           baseLayer: basePlacement.diagnostics,
           mosaicLayers: mosaicPlacements.diagnostics,
+          computationDurationSeconds: max(0, Date().timeIntervalSinceReferenceDate - startedAt),
         ),
       ),
     )
@@ -335,8 +337,7 @@ private extension MosaicPlacementPlanner {
     sampleGridSide: Int,
     contains: (CGPoint) -> Bool,
   ) -> Double {
-    guard canvasSize.width > 0, canvasSize.height > 0 else { return 0 }
-    guard bounds.isNull == false, bounds.isEmpty == false else { return 0 }
+    guard canvasSize.width > 0, canvasSize.height > 0, bounds.isNull == false, bounds.isEmpty == false else { return 0 }
 
     let clampedBounds = bounds.intersection(CGRect(origin: .zero, size: canvasSize))
     guard clampedBounds.isNull == false, clampedBounds.isEmpty == false else { return 0 }

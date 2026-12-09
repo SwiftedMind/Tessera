@@ -79,6 +79,7 @@ struct SnapshotPerformanceDiagnostics {
 
   var baseLayer: Layer
   var mosaicLayers: [Layer]
+  var computationDurationSeconds: Double = 0
 }
 
 /// Fully resolved render model backing `TesseraSnapshotView`.

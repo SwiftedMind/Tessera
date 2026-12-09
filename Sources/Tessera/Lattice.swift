@@ -27,6 +27,28 @@ public enum LatticeGeometry: Hashable, Sendable {
   ///
   /// For example, `(dx: 1, dy: 0)` and `(dx: 0.5, dy: 1)` reproduces a half-shifted brick lattice.
   case custom(basisU: CGVector, basisV: CGVector)
+
+  /// Number of placement sites generated inside each base lattice cell.
+  public var sitesPerCell: Int {
+    switch self {
+    case .square, .brick, .halfDrop, .custom:
+      1
+    case .diamond, .hexagonal, .triangular, .herringbone, .basketweave:
+      2
+    }
+  }
+
+  /// Ideal cell width-to-height aspect ratio for this lattice geometry.
+  ///
+  /// For `.hexagonal`, a `√3 : 1` cell places sites on an exact regular honeycomb grid.
+  public var naturalCellAspectRatio: Double {
+    switch self {
+    case .hexagonal:
+      3.0.squareRoot()
+    case .square, .brick, .halfDrop, .diamond, .triangular, .herringbone, .basketweave, .custom:
+      1
+    }
+  }
 }
 
 /// All 17 crystallographic wallpaper symmetry groups, expressed with intuitive design names
@@ -142,6 +164,280 @@ public enum WallpaperSymmetry: String, CaseIterable, Hashable, Sendable {
 
   public static var p6m: Self {
     .hexKaleidoscope6
+  }
+
+  /// Number of symmetry copies placed per lattice site.
+  public var copyCount: Int {
+    transforms(spread: 0.25).count
+  }
+
+  /// Estimates a collision-safe `symmetryScale` for copies of a symbol inside a cell of `cellSize`.
+  ///
+  /// Uses the exact minimum periodic center-to-center distance between symmetry copies (including copies
+  /// in adjacent cells) so copies keep breathing room instead of piling on top of one another. When distinct
+  /// copies coincide (for example, `spread == 0` on reflection or rotation groups), no positive scale can
+  /// separate them and this returns the minimum clamp (`0.1`).
+  ///
+  /// - Parameters:
+  ///   - cellSize: Dimensions of one lattice cell in points.
+  ///   - symbolBoundingRadius: Unscaled bounding radius of the symbol in points.
+  ///   - spread: Normalized offset (`0...0.5`) of each symmetry copy from the cell center.
+  ///   - clearanceRatio: Desired fraction (`0..<1`) of inter-copy spacing kept as gap. Defaults to `0.15`.
+  /// - Returns: A positive scale multiplier clamped to `0.1...2.0`.
+  public func suggestedScale(
+    cellSize: CGSize,
+    symbolBoundingRadius: CGFloat,
+    spread: Double = 0.25,
+    clearanceRatio: Double = 0.15,
+  ) -> Double {
+    guard cellSize.width > 0, cellSize.height > 0, symbolBoundingRadius > 0 else {
+      return 1
+    }
+
+    let safeSpread = spread.isFinite ? max(0, min(0.5, spread)) : 0.25
+    let safeClearance = clearanceRatio.isFinite ? max(0, min(0.9, clearanceRatio)) : 0.15
+    let copies = transforms(spread: safeSpread)
+    let cellW = Double(cellSize.width)
+    let cellH = Double(cellSize.height)
+
+    // Minimum periodic distance between distinct copies (or across neighboring cells when copyCount == 1).
+    var minDistance = min(cellW, cellH)
+    for i in copies.indices {
+      let x1 = copies[i].dx * cellW
+      let y1 = copies[i].dy * cellH
+      for j in i..<copies.count {
+        let x2 = copies[j].dx * cellW
+        let y2 = copies[j].dy * cellH
+        for wrapX in -1...1 {
+          for wrapY in -1...1 {
+            if i == j, wrapX == 0, wrapY == 0 { continue }
+            let dx = x1 - (x2 + Double(wrapX) * cellW)
+            let dy = y1 - (y2 + Double(wrapY) * cellH)
+            let dist = hypot(dx, dy)
+            if dist < minDistance {
+              minDistance = dist
+            }
+          }
+        }
+      }
+    }
+
+    let availableDiameter = minDistance * (1 - safeClearance)
+    let rawScale = availableDiameter / (2 * Double(symbolBoundingRadius))
+    guard rawScale.isFinite else { return 1 }
+
+    return max(0.1, min(2.0, rawScale))
+  }
+}
+
+extension WallpaperSymmetry {
+  /// Internal per-copy transform inside a unit lattice cell.
+  struct SymmetryTransform: Hashable, Sendable {
+    var dx: Double
+    var dy: Double
+    var rotationDegrees: Double
+    var flipX: Bool
+    var flipY: Bool
+  }
+
+  /// Returns the normalized per-cell copy transforms for this symmetry group.
+  func transforms(spread s: Double) -> [SymmetryTransform] {
+    switch self {
+    case .none:
+      return [.init(dx: 0, dy: 0, rotationDegrees: 0, flipX: false, flipY: false)]
+
+    case .halfTurn:
+      return [
+        .init(dx: -s, dy: -s, rotationDegrees: 0, flipX: false, flipY: false),
+        .init(dx: s, dy: s, rotationDegrees: 180, flipX: false, flipY: false),
+      ]
+
+    case .mirrorX:
+      return [
+        .init(dx: -s, dy: 0, rotationDegrees: 0, flipX: false, flipY: false),
+        .init(dx: s, dy: 0, rotationDegrees: 0, flipX: true, flipY: false),
+      ]
+
+    case .mirrorY:
+      return [
+        .init(dx: 0, dy: -s, rotationDegrees: 0, flipX: false, flipY: false),
+        .init(dx: 0, dy: s, rotationDegrees: 0, flipX: false, flipY: true),
+      ]
+
+    case .glideX:
+      return [
+        .init(dx: -s, dy: -s, rotationDegrees: 0, flipX: false, flipY: false),
+        .init(dx: s, dy: s, rotationDegrees: 0, flipX: false, flipY: true),
+      ]
+
+    case .glideY:
+      return [
+        .init(dx: -s, dy: -s, rotationDegrees: 0, flipX: false, flipY: false),
+        .init(dx: s, dy: s, rotationDegrees: 0, flipX: true, flipY: false),
+      ]
+
+    case .centeredMirror:
+      return [
+        .init(dx: -s * 0.7, dy: -s, rotationDegrees: 0, flipX: false, flipY: false),
+        .init(dx: s * 0.7, dy: -s, rotationDegrees: 0, flipX: true, flipY: false),
+        .init(dx: 0.5 - s * 0.7, dy: s, rotationDegrees: 0, flipX: false, flipY: false),
+        .init(dx: -0.5 + s * 0.7, dy: s, rotationDegrees: 0, flipX: true, flipY: false),
+      ]
+
+    case .mirrorXY:
+      return [
+        .init(dx: -s, dy: -s, rotationDegrees: 0, flipX: false, flipY: false),
+        .init(dx: s, dy: -s, rotationDegrees: 0, flipX: true, flipY: false),
+        .init(dx: -s, dy: s, rotationDegrees: 0, flipX: false, flipY: true),
+        .init(dx: s, dy: s, rotationDegrees: 0, flipX: true, flipY: true),
+      ]
+
+    case .mirrorGlide:
+      return [
+        .init(dx: -s, dy: -s, rotationDegrees: 0, flipX: false, flipY: false),
+        .init(dx: s, dy: -s, rotationDegrees: 0, flipX: true, flipY: false),
+        .init(dx: -s, dy: s, rotationDegrees: 180, flipX: true, flipY: false),
+        .init(dx: s, dy: s, rotationDegrees: 180, flipX: false, flipY: false),
+      ]
+
+    case .doubleGlide:
+      return [
+        .init(dx: -s, dy: -s, rotationDegrees: 0, flipX: false, flipY: false),
+        .init(dx: s, dy: s, rotationDegrees: 180, flipX: false, flipY: false),
+        .init(dx: s, dy: -s, rotationDegrees: 0, flipX: true, flipY: false),
+        .init(dx: -s, dy: s, rotationDegrees: 0, flipX: false, flipY: true),
+      ]
+
+    case .centeredMirrorXY:
+      let inner = s * 0.65
+      return [
+        .init(dx: -inner, dy: -inner, rotationDegrees: 0, flipX: false, flipY: false),
+        .init(dx: inner, dy: -inner, rotationDegrees: 0, flipX: true, flipY: false),
+        .init(dx: -inner, dy: inner, rotationDegrees: 0, flipX: false, flipY: true),
+        .init(dx: inner, dy: inner, rotationDegrees: 0, flipX: true, flipY: true),
+        .init(dx: 0.5 - inner, dy: 0.5 - inner, rotationDegrees: 0, flipX: false, flipY: false),
+        .init(dx: 0.5 + inner, dy: 0.5 - inner, rotationDegrees: 0, flipX: true, flipY: false),
+        .init(dx: 0.5 - inner, dy: 0.5 + inner, rotationDegrees: 0, flipX: false, flipY: true),
+        .init(dx: 0.5 + inner, dy: 0.5 + inner, rotationDegrees: 0, flipX: true, flipY: true),
+      ]
+
+    case .pinwheel4:
+      return (0..<4).map { k in
+        let angleDeg = Double(k) * 90
+        let rad = angleDeg * Double.pi / 180
+        return SymmetryTransform(
+          dx: cos(rad) * s,
+          dy: sin(rad) * s,
+          rotationDegrees: angleDeg,
+          flipX: false,
+          flipY: false,
+        )
+      }
+
+    case .kaleidoscope4:
+      var transforms: [SymmetryTransform] = []
+      transforms.reserveCapacity(8)
+      for k in 0..<4 {
+        let baseDeg = Double(k) * 90
+        let a1 = (baseDeg + 22.5) * Double.pi / 180
+        let a2 = (baseDeg - 22.5) * Double.pi / 180
+        transforms.append(.init(dx: cos(a1) * s, dy: sin(a1) * s, rotationDegrees: baseDeg, flipX: false, flipY: false))
+        transforms.append(.init(dx: cos(a2) * s, dy: sin(a2) * s, rotationDegrees: baseDeg, flipX: true, flipY: false))
+      }
+      return transforms
+
+    case .pinwheelMirror4:
+      var transforms: [SymmetryTransform] = []
+      transforms.reserveCapacity(8)
+      let inner = s * 0.7
+      for k in 0..<4 {
+        let angleDeg = Double(k) * 90
+        let rad = angleDeg * Double.pi / 180
+        transforms.append(.init(
+          dx: cos(rad) * inner,
+          dy: sin(rad) * inner,
+          rotationDegrees: angleDeg,
+          flipX: false,
+          flipY: false,
+        ))
+        transforms.append(.init(
+          dx: 0.5 + cos(rad) * inner,
+          dy: 0.5 + sin(rad) * inner,
+          rotationDegrees: angleDeg,
+          flipX: true,
+          flipY: false,
+        ))
+      }
+      return transforms
+
+    case .triad3:
+      return (0..<3).map { k in
+        let angleDeg = Double(k) * 120
+        let rad = angleDeg * Double.pi / 180
+        return SymmetryTransform(
+          dx: cos(rad) * s,
+          dy: sin(rad) * s,
+          rotationDegrees: angleDeg,
+          flipX: false,
+          flipY: false,
+        )
+      }
+
+    case .triadMirror3:
+      var transforms: [SymmetryTransform] = []
+      transforms.reserveCapacity(6)
+      for k in 0..<3 {
+        let baseDeg = Double(k) * 120
+        let a1 = (baseDeg + 25) * Double.pi / 180
+        let a2 = (baseDeg - 25) * Double.pi / 180
+        transforms.append(.init(dx: cos(a1) * s, dy: sin(a1) * s, rotationDegrees: baseDeg, flipX: false, flipY: false))
+        transforms.append(.init(dx: cos(a2) * s, dy: sin(a2) * s, rotationDegrees: baseDeg, flipX: true, flipY: false))
+      }
+      return transforms
+
+    case .triadGlide3:
+      var transforms: [SymmetryTransform] = []
+      transforms.reserveCapacity(6)
+      for k in 0..<3 {
+        let baseDeg = Double(k) * 120
+        let a1 = baseDeg * Double.pi / 180
+        let a2 = (baseDeg + 60) * Double.pi / 180
+        transforms.append(.init(dx: cos(a1) * s, dy: sin(a1) * s, rotationDegrees: baseDeg, flipX: false, flipY: false))
+        transforms.append(.init(
+          dx: cos(a2) * s,
+          dy: sin(a2) * s,
+          rotationDegrees: baseDeg + 60,
+          flipX: true,
+          flipY: false,
+        ))
+      }
+      return transforms
+
+    case .hex6:
+      return (0..<6).map { k in
+        let angleDeg = Double(k) * 60
+        let rad = angleDeg * Double.pi / 180
+        return SymmetryTransform(
+          dx: cos(rad) * s,
+          dy: sin(rad) * s,
+          rotationDegrees: angleDeg,
+          flipX: false,
+          flipY: false,
+        )
+      }
+
+    case .hexKaleidoscope6:
+      var transforms: [SymmetryTransform] = []
+      transforms.reserveCapacity(12)
+      for k in 0..<6 {
+        let baseDeg = Double(k) * 60
+        let a1 = (baseDeg + 15) * Double.pi / 180
+        let a2 = (baseDeg - 15) * Double.pi / 180
+        transforms.append(.init(dx: cos(a1) * s, dy: sin(a1) * s, rotationDegrees: baseDeg, flipX: false, flipY: false))
+        transforms.append(.init(dx: cos(a2) * s, dy: sin(a2) * s, rotationDegrees: baseDeg, flipX: true, flipY: false))
+      }
+      return transforms
+    }
   }
 }
 
