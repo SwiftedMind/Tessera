@@ -15,8 +15,7 @@ struct SnapshotTiledCanvasView<Tile: View>: View {
       colorMode: .nonLinear,
       rendersAsynchronously: rendersAsynchronously,
     ) { context, size in
-      guard tileSize.width > 0, tileSize.height > 0 else { return }
-      guard let tile = context.resolveSymbol(id: 0) else { return }
+      guard tileSize.width > 0, tileSize.height > 0, let tile = context.resolveSymbol(id: 0) else { return }
 
       let columns = Int(ceil(size.width / tileSize.width))
       let rows = Int(ceil(size.height / tileSize.height))
@@ -565,6 +564,16 @@ private struct SnapshotPlacementCanvasView: View {
         },
       )
 
+    let instanceAwareVariantCountBySymbolID: [UUID: Int] = symbols.reduce(into: [:]) { cache, symbol in
+      guard symbol.isInstanceAware else { return }
+
+      cache[symbol.id] = max(1, symbol.variantCount)
+    }
+    let resolvedInstanceVariants: [ResolvedSymbolVariant] = buildResolvedSymbolVariants(
+      symbols: symbols,
+      placements: placements,
+    )
+
     Canvas(
       opaque: false,
       colorMode: .nonLinear,
@@ -582,11 +591,17 @@ private struct SnapshotPlacementCanvasView: View {
       )
       let offsets = ShapePlacementWrapping.wrapOffsets(for: drawSize, edgeBehavior: edgeBehavior)
 
-      // Resolve each unique SwiftUI symbol once before the draw loop instead of once per placed instance.
+      // Resolve each unique SwiftUI symbol (or active variant bucket) once before the draw loop.
       var resolvedSymbolsByKey: [SnapshotRenderSymbolKey: GraphicsContext.ResolvedSymbol] = [:]
-      resolvedSymbolsByKey.reserveCapacity(symbols.count + pinnedSymbols.count)
-      for symbol in symbols {
+      resolvedSymbolsByKey.reserveCapacity(symbols.count + resolvedInstanceVariants.count + pinnedSymbols.count)
+      for symbol in symbols where symbol.isInstanceAware == false {
         let key = SnapshotRenderSymbolKey.generated(symbol.id)
+        if let resolved = context.resolveSymbol(id: key) {
+          resolvedSymbolsByKey[key] = resolved
+        }
+      }
+      for variant in resolvedInstanceVariants {
+        let key = SnapshotRenderSymbolKey.generatedVariant(variant.symbol.id, variant.bucket)
         if let resolved = context.resolveSymbol(id: key) {
           resolvedSymbolsByKey[key] = resolved
         }
@@ -601,7 +616,16 @@ private struct SnapshotPlacementCanvasView: View {
       for entry in orderedRenderEntries {
         switch entry {
         case let .generated(placedSymbol, _):
-          guard let symbol = resolvedSymbolsByKey[entry.symbolKey] else { continue }
+          let resolvedSymbolKey: SnapshotRenderSymbolKey = if let variantCount =
+            instanceAwareVariantCountBySymbolID[placedSymbol.renderSymbolId] {
+            .generatedVariant(
+              placedSymbol.renderSymbolId,
+              Self.variantBucket(for: placedSymbol, variantCount: variantCount),
+            )
+          } else {
+            entry.symbolKey
+          }
+          guard let symbol = resolvedSymbolsByKey[resolvedSymbolKey] else { continue }
 
           let maxAxisScale = abs(placedSymbol.scale) * max(abs(placedSymbol.scaleX), abs(placedSymbol.scaleY))
           let visualHalfDiagonal = hypot(symbol.size.width, symbol.size.height) * 0.5 * maxAxisScale + 2
@@ -691,12 +715,20 @@ private struct SnapshotPlacementCanvasView: View {
         }
       }
     } symbols: {
-      ForEach(symbols) { symbol in
+      ForEach(symbols.filter { $0.isInstanceAware == false }) { symbol in
         renderableSymbolView(
           for: symbol,
           isHighlighted: highlightedRenderSymbolIDs.contains(symbol.id),
         )
         .tag(SnapshotRenderSymbolKey.generated(symbol.id))
+      }
+      ForEach(resolvedInstanceVariants) { variant in
+        renderableSymbolVariantView(
+          for: variant.symbol,
+          context: variant.context,
+          isHighlighted: highlightedRenderSymbolIDs.contains(variant.symbol.id),
+        )
+        .tag(SnapshotRenderSymbolKey.generatedVariant(variant.symbol.id, variant.bucket))
       }
       ForEach(pinnedSymbols) { pinnedSymbol in
         renderablePinnedSymbolView(
@@ -708,6 +740,84 @@ private struct SnapshotPlacementCanvasView: View {
     }
     .frame(width: size.width, height: size.height)
     .clipped()
+  }
+
+  private struct ResolvedSymbolVariant: Identifiable {
+    var symbol: Symbol
+    var bucket: Int
+    var context: SymbolPlacementContext
+
+    var id: SnapshotRenderSymbolKey {
+      .generatedVariant(symbol.id, bucket)
+    }
+  }
+
+  private static func variantBucket(for placement: SnapshotPlacementDescriptor, variantCount: Int) -> Int {
+    let clampedCount = max(1, variantCount)
+    guard clampedCount > 1 else { return 0 }
+
+    if placement.hasMorphField {
+      let clampedProgress = max(0, min(1, placement.morphProgress))
+      let rawBucket = Int((clampedProgress * Double(clampedCount - 1)).rounded())
+      return max(0, min(clampedCount - 1, rawBucket))
+    }
+
+    return ((placement.occurrenceIndex % clampedCount) + clampedCount) % clampedCount
+  }
+
+  private func buildResolvedSymbolVariants(
+    symbols: [Symbol],
+    placements: [SnapshotPlacementDescriptor],
+  ) -> [ResolvedSymbolVariant] {
+    let instanceAwareByID = Dictionary(
+      uniqueKeysWithValues: symbols.filter(\.isInstanceAware).map { ($0.id, $0) },
+    )
+    guard instanceAwareByID.isEmpty == false else { return [] }
+
+    var contextsByKey: [SnapshotRenderSymbolKey: ResolvedSymbolVariant] = [:]
+    var orderedKeys: [SnapshotRenderSymbolKey] = []
+
+    for placement in placements {
+      guard let symbol = instanceAwareByID[placement.renderSymbolId] else { continue }
+
+      let count = max(1, symbol.variantCount)
+      let bucket = Self.variantBucket(for: placement, variantCount: count)
+      let key = SnapshotRenderSymbolKey.generatedVariant(symbol.id, bucket)
+      guard contextsByKey[key] == nil else { continue }
+
+      let canonicalMorph: Double? = if placement.hasMorphField {
+        count > 1 ? Double(bucket) / Double(count - 1) : 0.5
+      } else {
+        nil
+      }
+      let context = SymbolPlacementContext(
+        variantIndex: bucket,
+        seed: placement.instanceSeed,
+        morphProgress: canonicalMorph,
+      )
+      contextsByKey[key] = ResolvedSymbolVariant(symbol: symbol, bucket: bucket, context: context)
+      orderedKeys.append(key)
+    }
+
+    return orderedKeys.compactMap { contextsByKey[$0] }
+  }
+
+  @ViewBuilder
+  private func renderableSymbolVariantView(
+    for symbol: Symbol,
+    context: SymbolPlacementContext,
+    isHighlighted: Bool,
+  ) -> some View {
+    if isHighlighted {
+      symbol.makeView(context: context)
+        .overlay {
+          RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .stroke(Color.accentColor.opacity(0.9), lineWidth: 2)
+            .padding(1)
+        }
+    } else {
+      symbol.makeView(context: context)
+    }
   }
 
   @ViewBuilder
@@ -758,6 +868,7 @@ struct SnapshotSymbolEmphasis: Hashable {
 /// Canvas symbol tag for a generated leaf symbol or a pinned symbol.
 enum SnapshotRenderSymbolKey: Hashable {
   case generated(UUID)
+  case generatedVariant(UUID, Int)
   case pinned(UUID)
 }
 

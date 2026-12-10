@@ -36,7 +36,10 @@ public struct TesseraSymbol: Identifiable, @unchecked Sendable {
   public var choiceSeed: UInt64?
   /// Optional child symbols. When non-empty, one child is resolved for each accepted placement.
   public var choices: [TesseraSymbol]
+  /// Maximum number of distinct rendered variants resolved when this symbol uses per-placement context.
+  public var variantCount: Int
   private let builder: () -> AnyView
+  private let contextualBuilder: ((SymbolPlacementContext) -> AnyView)?
 
   /// Creates an symbol.
   /// - Parameters:
@@ -66,7 +69,43 @@ public struct TesseraSymbol: Identifiable, @unchecked Sendable {
     choiceStrategy = .weightedRandom
     choiceSeed = nil
     choices = []
+    variantCount = 1
     builder = { AnyView(content()) }
+    contextualBuilder = nil
+  }
+
+  /// Creates an instance-aware symbol whose rendered view can vary across placements.
+  /// - Parameters:
+  ///   - id: Identifier; defaults to a random value so identical presets can coexist.
+  ///   - weight: Relative probability of being chosen.
+  ///   - zIndex: Draw order used when generated symbols overlap. Lower values render behind higher values.
+  ///   - allowedRotationRange: Range of angles the symbol may rotate within.
+  ///   - scaleRange: Optional scale range overriding the tessera's base scale range.
+  ///   - collisionShape: Approximate geometry used for collision checks.
+  ///   - variantCount: Maximum distinct rendered variants cached per pass (clamped to `1...64`).
+  ///   - content: View builder receiving each placement's `SymbolPlacementContext`.
+  public init(
+    id: UUID = UUID(),
+    weight: Double = 1,
+    zIndex: Double = 0,
+    allowedRotationRange: ClosedRange<Angle> = Angle.fullCircle,
+    scaleRange: ClosedRange<Double>? = nil,
+    collisionShape: CollisionShape,
+    variantCount: Int = 16,
+    @ViewBuilder content: @escaping (SymbolPlacementContext) -> some View,
+  ) {
+    self.id = id
+    self.weight = weight
+    self.zIndex = zIndex
+    self.allowedRotationRange = allowedRotationRange
+    self.scaleRange = scaleRange
+    self.collisionShape = collisionShape
+    choiceStrategy = .weightedRandom
+    choiceSeed = nil
+    choices = []
+    self.variantCount = max(1, min(64, variantCount))
+    builder = { AnyView(content(SymbolPlacementContext())) }
+    contextualBuilder = { context in AnyView(content(context)) }
   }
 
   /// Convenience initializer that derives a circular collision shape from an approximate size.
@@ -124,12 +163,27 @@ public struct TesseraSymbol: Identifiable, @unchecked Sendable {
     self.choiceStrategy = choiceStrategy
     self.choiceSeed = choiceSeed
     self.choices = choices
+    variantCount = 1
     builder = { AnyView(EmptyView()) }
+    contextualBuilder = nil
+  }
+
+  var isInstanceAware: Bool {
+    contextualBuilder != nil && variantCount > 1
   }
 
   @ViewBuilder
   func makeView() -> some View {
     builder()
+  }
+
+  @ViewBuilder
+  func makeView(context: SymbolPlacementContext) -> some View {
+    if let contextualBuilder {
+      contextualBuilder(context)
+    } else {
+      builder()
+    }
   }
 }
 

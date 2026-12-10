@@ -535,6 +535,8 @@ public extension PlacementModel {
     public var rotationOffsetDegrees: SteeringField?
     /// Position-based opacity multiplier (`0...1`).
     public var opacityMultiplier: SteeringField?
+    /// Position-based morph progress (`0...1`) passed to instance-aware symbols via `SymbolPlacementContext`.
+    public var morphProgress: SteeringField?
 
     /// Disables lattice steering.
     public static let none = Self()
@@ -545,11 +547,13 @@ public extension PlacementModel {
       rotationMultiplier: SteeringField? = nil,
       rotationOffsetDegrees: SteeringField? = nil,
       opacityMultiplier: SteeringField? = nil,
+      morphProgress: SteeringField? = nil,
     ) {
       self.scaleMultiplier = scaleMultiplier
       self.rotationMultiplier = rotationMultiplier
       self.rotationOffsetDegrees = rotationOffsetDegrees
       self.opacityMultiplier = opacityMultiplier
+      self.morphProgress = morphProgress
     }
   }
 

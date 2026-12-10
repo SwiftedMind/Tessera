@@ -268,6 +268,8 @@ public enum PlacementModel: Hashable, Sendable {
     public var rotationMultiplier: SteeringField?
     /// Position-based additive rotation offset in degrees.
     public var rotationOffsetDegrees: SteeringField?
+    /// Position-based morph progress (`0...1`) passed to instance-aware symbols via `SymbolPlacementContext`.
+    public var morphProgress: SteeringField?
 
     /// Disables organic steering.
     public static let none = Self()
@@ -278,11 +280,13 @@ public enum PlacementModel: Hashable, Sendable {
       scaleMultiplier: SteeringField? = nil,
       rotationMultiplier: SteeringField? = nil,
       rotationOffsetDegrees: SteeringField? = nil,
+      morphProgress: SteeringField? = nil,
     ) {
       self.minimumSpacingMultiplier = minimumSpacingMultiplier
       self.scaleMultiplier = scaleMultiplier
       self.rotationMultiplier = rotationMultiplier
       self.rotationOffsetDegrees = rotationOffsetDegrees
+      self.morphProgress = morphProgress
     }
   }
 
@@ -294,6 +298,8 @@ public enum PlacementModel: Hashable, Sendable {
     public var rotationMultiplier: SteeringField?
     /// Position-based additive rotation offset in degrees.
     public var rotationOffsetDegrees: SteeringField?
+    /// Position-based morph progress (`0...1`) passed to instance-aware symbols via `SymbolPlacementContext`.
+    public var morphProgress: SteeringField?
 
     /// Disables grid steering.
     public static let none = Self()
@@ -303,10 +309,12 @@ public enum PlacementModel: Hashable, Sendable {
       scaleMultiplier: SteeringField? = nil,
       rotationMultiplier: SteeringField? = nil,
       rotationOffsetDegrees: SteeringField? = nil,
+      morphProgress: SteeringField? = nil,
     ) {
       self.scaleMultiplier = scaleMultiplier
       self.rotationMultiplier = rotationMultiplier
       self.rotationOffsetDegrees = rotationOffsetDegrees
+      self.morphProgress = morphProgress
     }
   }
 

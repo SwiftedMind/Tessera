@@ -61,6 +61,45 @@ public extension Symbol {
     }
   }
 
+  /// Creates an instance-aware symbol whose rendered content responds to each placement's context.
+  ///
+  /// - Parameters:
+  ///   - id: Stable identifier for the symbol.
+  ///   - weight: Relative sampling weight.
+  ///   - zIndex: Draw order used when generated symbols overlap. Lower values render behind higher values.
+  ///   - rotation: Allowed rotation range.
+  ///   - scale: Optional symbol-specific scale override.
+  ///   - collider: Collision behavior used for placement checks.
+  ///   - variantCount: Maximum distinct rendered variants cached per pass (clamped to `1...64`).
+  ///   - content: SwiftUI content drawn for each placed symbol context.
+  init(
+    id: UUID = UUID(),
+    weight: Double = 1,
+    zIndex: Double = 0,
+    rotation: ClosedRange<Angle> = .zero...(.zero),
+    scale: ClosedRange<Double>? = nil,
+    collider: Collider,
+    variantCount: Int = 16,
+    @ViewBuilder content: @escaping (SymbolPlacementContext) -> some View,
+  ) {
+    let resolvedCollisionShape: CollisionShape = switch collider {
+    case let .shape(shape):
+      shape
+    case let .automatic(size):
+      .circle(center: .zero, radius: hypot(size.width, size.height) / 2)
+    }
+    self.init(
+      id: id,
+      weight: weight,
+      zIndex: zIndex,
+      allowedRotationRange: rotation,
+      scaleRange: scale,
+      collisionShape: resolvedCollisionShape,
+      variantCount: variantCount,
+      content: content,
+    )
+  }
+
   /// Alias for `allowedRotationRange`.
   var rotation: ClosedRange<Angle> {
     get { allowedRotationRange }

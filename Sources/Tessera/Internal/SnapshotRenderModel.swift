@@ -47,6 +47,14 @@ struct SnapshotPlacementDescriptor: Hashable {
   var scaleY: CGFloat = 1
   var opacity: Double = 1
   var clipRect: CGRect?
+  /// Zero-based occurrence index among placements sharing `renderSymbolId` in this layer.
+  var occurrenceIndex: Int = 0
+  /// Deterministic per-placement seed derived from the layer seed and placement sequence.
+  var instanceSeed: UInt64 = 0
+  /// Evaluated morph progress (`0...1`) when a morph steering field is active, or `0.5` otherwise.
+  var morphProgress: Double = 0.5
+  /// Whether an explicit morph steering field produced `morphProgress`.
+  var hasMorphField: Bool = false
 }
 
 /// One resolved composable pattern layer rendered alongside the base layer.

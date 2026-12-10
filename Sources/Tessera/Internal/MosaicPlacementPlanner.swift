@@ -425,6 +425,7 @@ private extension MosaicPlacementPlanner {
               let snapshotLayer = makeSnapshotMosaicLayer(
                 mosaic: mosaic,
                 symbols: resolved.symbols,
+                placement: resolved.placement,
                 placements: [],
                 mask: mosaicMasks[index],
               )
@@ -463,6 +464,7 @@ private extension MosaicPlacementPlanner {
             let snapshotLayer = makeSnapshotMosaicLayer(
               mosaic: mosaic,
               symbols: resolved.symbols,
+              placement: resolved.placement,
               placements: placed,
               mask: mosaicMasks[index],
             )
@@ -494,33 +496,84 @@ private extension MosaicPlacementPlanner {
     )
   }
 
+  /// Converts placed descriptors into render-ready snapshot placements with per-occurrence context metadata.
+  func makeSnapshotPlacements(
+    from placements: [ShapePlacementEngine.PlacedSymbolDescriptor],
+    symbols: [Symbol],
+    placement: PlacementModel,
+    layerSeed: UInt64,
+    canvasSize: CGSize,
+  ) -> [SnapshotPlacementDescriptor] {
+    let metadataBySymbolID = symbols.renderOrderMetadataBySymbolID
+    let morphField: PlacementModel.SteeringField? = switch placement {
+    case let .organic(organic):
+      organic.steering.morphProgress
+    case let .grid(grid):
+      grid.steering.morphProgress
+    case let .lattice(lattice):
+      lattice.steering.morphProgress
+    }
+    let morphEvaluator = ShapePlacementSteering.evaluator(
+      for: morphField,
+      canvasSize: canvasSize,
+      defaultValue: 0.5,
+    )
+    let hasMorphField = morphEvaluator != nil
+    var occurrenceCountsByRenderSymbolID: [UUID: Int] = [:]
+
+    let snapshotPlacements: [SnapshotPlacementDescriptor] = placements.map { descriptor in
+      let metadata = metadataBySymbolID[descriptor.symbolId]
+      let occurrenceIndex = occurrenceCountsByRenderSymbolID[descriptor.renderSymbolId, default: 0]
+      occurrenceCountsByRenderSymbolID[descriptor.renderSymbolId] = occurrenceIndex + 1
+
+      var seedHasher = DeterministicHasher()
+      seedHasher.combine(layerSeed)
+      seedHasher.combine(descriptor.renderSymbolId)
+      seedHasher.combine(occurrenceIndex)
+      let instanceSeed = seedHasher.finalize()
+
+      let rawMorph = morphEvaluator?.value(at: descriptor.position) ?? 0.5
+      let clampedMorph = rawMorph.isFinite ? max(0, min(1, rawMorph)) : 0.5
+
+      return SnapshotPlacementDescriptor(
+        symbolId: descriptor.symbolId,
+        renderSymbolId: descriptor.renderSymbolId,
+        zIndex: metadata?.zIndex ?? 0,
+        sourceOrder: metadata?.sourceOrder ?? Int.max,
+        position: descriptor.position,
+        rotationRadians: descriptor.rotationRadians,
+        scale: descriptor.scale,
+        scaleX: descriptor.scaleX,
+        scaleY: descriptor.scaleY,
+        opacity: descriptor.opacity,
+        clipRect: descriptor.clipRect,
+        occurrenceIndex: occurrenceIndex,
+        instanceSeed: instanceSeed,
+        morphProgress: clampedMorph,
+        hasMorphField: hasMorphField,
+      )
+    }
+
+    return ShapePlacementOrdering.normalized(
+      snapshotPlacements,
+      metadataBySymbolID: metadataBySymbolID,
+    )
+  }
+
   /// Creates a snapshot mosaic layer from resolved symbols and placed descriptors.
   func makeSnapshotMosaicLayer(
     mosaic: Mosaic,
     symbols: [Symbol],
+    placement: PlacementModel,
     placements: [ShapePlacementEngine.PlacedSymbolDescriptor],
     mask: MosaicShapeMask,
   ) -> SnapshotMosaicLayer {
-    let metadataBySymbolID = symbols.renderOrderMetadataBySymbolID
-    let snapshotPlacements: [SnapshotPlacementDescriptor] = placements.map {
-      let metadata = metadataBySymbolID[$0.symbolId]
-      return SnapshotPlacementDescriptor(
-        symbolId: $0.symbolId,
-        renderSymbolId: $0.renderSymbolId,
-        zIndex: metadata?.zIndex ?? 0,
-        sourceOrder: metadata?.sourceOrder ?? Int.max,
-        position: $0.position,
-        rotationRadians: $0.rotationRadians,
-        scale: $0.scale,
-        scaleX: $0.scaleX,
-        scaleY: $0.scaleY,
-        opacity: $0.opacity,
-        clipRect: $0.clipRect,
-      )
-    }
-    let normalizedPlacements = ShapePlacementOrdering.normalized(
-      snapshotPlacements,
-      metadataBySymbolID: metadataBySymbolID,
+    let normalizedPlacements = makeSnapshotPlacements(
+      from: placements,
+      symbols: symbols,
+      placement: placement,
+      layerSeed: seed(for: placement),
+      canvasSize: inputs.resolvedSize,
     )
 
     return SnapshotMosaicLayer(
@@ -575,26 +628,12 @@ private extension MosaicPlacementPlanner {
       diagnostics: placementDiagnostics,
     )
 
-    let metadataBySymbolID = resolved.symbols.renderOrderMetadataBySymbolID
-    let snapshotPlacements: [SnapshotPlacementDescriptor] = placed.map {
-      let metadata = metadataBySymbolID[$0.symbolId]
-      return SnapshotPlacementDescriptor(
-        symbolId: $0.symbolId,
-        renderSymbolId: $0.renderSymbolId,
-        zIndex: metadata?.zIndex ?? 0,
-        sourceOrder: metadata?.sourceOrder ?? Int.max,
-        position: $0.position,
-        rotationRadians: $0.rotationRadians,
-        scale: $0.scale,
-        scaleX: $0.scaleX,
-        scaleY: $0.scaleY,
-        opacity: $0.opacity,
-        clipRect: $0.clipRect,
-      )
-    }
-    let normalizedPlacements = ShapePlacementOrdering.normalized(
-      snapshotPlacements,
-      metadataBySymbolID: metadataBySymbolID,
+    let normalizedPlacements = makeSnapshotPlacements(
+      from: placed,
+      symbols: resolved.symbols,
+      placement: resolved.placement,
+      layerSeed: seed(for: resolved.placement),
+      canvasSize: inputs.resolvedSize,
     )
 
     return (
@@ -679,26 +718,12 @@ private extension MosaicPlacementPlanner {
         )
       })
 
-      let metadataBySymbolID = resolved.symbols.renderOrderMetadataBySymbolID
-      let snapshotPlacements: [SnapshotPlacementDescriptor] = placed.map {
-        let metadata = metadataBySymbolID[$0.symbolId]
-        return SnapshotPlacementDescriptor(
-          symbolId: $0.symbolId,
-          renderSymbolId: $0.renderSymbolId,
-          zIndex: metadata?.zIndex ?? 0,
-          sourceOrder: metadata?.sourceOrder ?? Int.max,
-          position: $0.position,
-          rotationRadians: $0.rotationRadians,
-          scale: $0.scale,
-          scaleX: $0.scaleX,
-          scaleY: $0.scaleY,
-          opacity: $0.opacity,
-          clipRect: $0.clipRect,
-        )
-      }
-      let normalizedPlacements = ShapePlacementOrdering.normalized(
-        snapshotPlacements,
-        metadataBySymbolID: metadataBySymbolID,
+      let normalizedPlacements = makeSnapshotPlacements(
+        from: placed,
+        symbols: resolved.symbols,
+        placement: resolved.placement,
+        layerSeed: seed(for: resolved.placement),
+        canvasSize: inputs.resolvedSize,
       )
 
       resolvedLayers.append(
@@ -1014,6 +1039,8 @@ enum TesseraFingerprintBuilder {
     hasher.combineSequence(symbol.choices) { hasher, child in
       combine(symbol: child, into: &hasher)
     }
+    hasher.combine(symbol.isInstanceAware)
+    hasher.combine(symbol.variantCount)
   }
 
   private static func combine(choiceStrategy: TesseraSymbolChoiceStrategy, into hasher: inout DeterministicHasher) {
@@ -1062,6 +1089,11 @@ enum TesseraFingerprintBuilder {
       hasher.combine(organic.maximumSymbolCount)
       combine(organicFillStrategy: organic.fillStrategy, into: &hasher)
       hasher.combine(organic.relaxationIterations)
+      combine(steeringField: organic.steering.minimumSpacingMultiplier, into: &hasher)
+      combine(steeringField: organic.steering.scaleMultiplier, into: &hasher)
+      combine(steeringField: organic.steering.rotationMultiplier, into: &hasher)
+      combine(steeringField: organic.steering.rotationOffsetDegrees, into: &hasher)
+      combine(steeringField: organic.steering.morphProgress, into: &hasher)
       hasher.combine(organic.showsCollisionOverlay)
     case let .grid(grid):
       hasher.combine(1)
@@ -1132,6 +1164,7 @@ enum TesseraFingerprintBuilder {
       combine(steeringField: lattice.steering.rotationMultiplier, into: &hasher)
       combine(steeringField: lattice.steering.rotationOffsetDegrees, into: &hasher)
       combine(steeringField: lattice.steering.opacityMultiplier, into: &hasher)
+      combine(steeringField: lattice.steering.morphProgress, into: &hasher)
     }
   }
 
@@ -1325,6 +1358,7 @@ enum TesseraFingerprintBuilder {
     combine(steeringField: gridSteering.scaleMultiplier, into: &hasher)
     combine(steeringField: gridSteering.rotationMultiplier, into: &hasher)
     combine(steeringField: gridSteering.rotationOffsetDegrees, into: &hasher)
+    combine(steeringField: gridSteering.morphProgress, into: &hasher)
   }
 
   private static func combine(
