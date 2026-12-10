@@ -68,7 +68,7 @@ In `Package.swift`:
 
 ```swift
 dependencies: [
-  .package(url: "https://github.com/SwiftedMind/Tessera.git", from: "4.0.0"),
+  .package(url: "https://github.com/SwiftedMind/Tessera.git", from: "5.1.0"),
 ]
 ```
 
