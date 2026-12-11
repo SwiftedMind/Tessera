@@ -15,7 +15,6 @@ These are the defaults and conventions that keep changes consistent and easy to 
 - **After code changes:** build the app to make sure it still compiles.
 - **After test changes:** run the relevant unit/UI tests (and the suite when appropriate).
 - **Text & localization:** use the repo’s SwiftUI localization approach (String Catalog with plain `Text` / `LocalizedStringKey`).
-- **Style bias:** readability beats cleverness; keep types and files small where possible.
 - **Commits:** only commit when you’re explicitly asked to.
 
 ### Before you wrap up
@@ -27,7 +26,7 @@ These are the defaults and conventions that keep changes consistent and easy to 
 
 ## Code Review
 
-- Every code review must include a full pass of the `$simplify-code` skill.
+- Use `$review-code-simplicity` for every code review.
 
 ## Code Readability Skill
 
@@ -39,11 +38,6 @@ These are the defaults and conventions that keep changes consistent and easy to 
 ---
 
 ## Project guidelines
-
-### Documentation
-
-- If you touch it, give it solid doc strings.
-- For anything non-trivial, leave a comment explaining the "what" and “why”.
 
 ### Swift & file conventions
 
@@ -62,7 +56,6 @@ These are the defaults and conventions that keep changes consistent and easy to 
   - Prefer state-derived bindings + `onChange` side effects; use IdentifiedCollections for ID-based access instead of index-based bindings.
 - Prefer `.onChange(of: value) { ... }` with no closure arguments; read `value` inside the closure.
 - Use async/await with .task and explicit loading/error states.
-- Use `@ViewBuilder` where possible
 
 ---
 

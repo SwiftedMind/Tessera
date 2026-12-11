@@ -379,7 +379,7 @@ flowdeck ui simulator session start -S "iPhone 16" --json   # Start session on t
 # Read latest_screenshot with Read tool                     # SEE the current screen
 # Read latest_tree with Read tool                           # SEE element labels/IDs
 
-# Ask user to reproduce the bug, then:
+# Reproduce the bug with the available UI controls, then:
 # Read latest_screenshot again                              # SEE what changed
 # Read latest_tree again                                    # INSPECT element state
 # Analyze, fix code, re-run, verify again
@@ -491,9 +491,7 @@ flowdeck logs <app-id>
 
 ### Step 3: Observe Runtime Behavior
 
-With logs streaming, **ask the user to interact with the app**:
-
-> "I'm watching the app logs. Please tap the Login button and tell me what happens on screen."
+With logs streaming, reproduce the interaction using the available UI controls. Ask the user only for steps you cannot perform.
 
 Watch for:
 - Error messages
@@ -564,7 +562,7 @@ Repeat until the issue is resolved.
 6. Parse JSON → save latest_screenshot and latest_tree paths
 7. Read tool on latest_screenshot                       # SEE the current screen
 8. Read tool on latest_tree                             # SEE element labels/IDs
-9. Ask user to reproduce → re-read latest_screenshot    # SEE what changed
+9. Reproduce the bug → re-read latest_screenshot        # SEE what changed
 10. Analyze and fix code → re-run → re-read screenshot  # VERIFY fix
 11. flowdeck ui simulator session stop -S "iPhone 16"   # Stop when done
 ```
