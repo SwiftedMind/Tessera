@@ -70,7 +70,7 @@ These are the defaults and conventions that keep changes consistent and easy to 
 - If build and test may overlap, keep them on separate derived-data roots. Sharing one iOS root across concurrent FlowDeck commands can lock `Build/Intermediates.noindex/XCBuildData/build.db`.
 - Do not use xcodebuild, xcrun simctl, or other Apple CLI tools unless FlowDeck is unavailable.
 - If a FlowDeck command fails, troubleshoot using FlowDeck output and retry before falling back.
-- Use `flowdeck context --json` to resolve an iOS simulator first. Use a simulator UDID when the name is ambiguous.
+- Use `flowdeck context --json` to find an existing simulator on the newest compatible installed iOS runtime. Resolve its current UDID by name for each run.
 - `flowdeck test discover` currently reports `No tests found` for `TesseraTests` in this workspace even though the suite runs. Treat `flowdeck test --verbose` as the source of truth for package test results here.
 - If package resolution fails with `Couldn’t check out revision` / `fatal: unable to read tree`, retry on the affected root in this order: `update --derived-data-path ...`, `resolve --derived-data-path ...`, `clear --derived-data-path ...`, then rerun the same build or test command.
 
