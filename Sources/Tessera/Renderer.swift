@@ -90,9 +90,21 @@ public struct TesseraRenderer: Sendable {
   }
 }
 
+@MainActor
 public extension TesseraRenderer {
+  /// Exports the same finite artwork shown by `TesseraCompositionView`.
+  /// The logical frame is fixed. Use render scale to choose the PNG resolution.
+  @discardableResult
+  func exportPNG(composition: TesseraComposition, options: ExportOptions) throws -> URL {
+    try validate(snapshot: composition.snapshot)
+    return try renderPNG(
+      content: TesseraCompositionView(composition),
+      pageSize: composition.size,
+      options: options,
+    )
+  }
+
   /// Exports a precomputed snapshot in PNG or PDF format.
-  @MainActor
   @discardableResult
   func export(
     _ format: ExportFormat,
@@ -103,7 +115,14 @@ public extension TesseraRenderer {
 
     switch format {
     case .png:
-      return try renderPNG(snapshot: snapshot, options: options)
+      return try renderPNG(
+        content: TesseraSnapshotView(
+          snapshot: snapshot,
+          debugOverlay: options.render.showsCollisionOverlay ? .collisionShapes : .none,
+        ),
+        pageSize: snapshot.size,
+        options: options,
+      )
     case .pdf:
       return try renderPDF(snapshot: snapshot, options: options)
     }
@@ -145,7 +164,8 @@ private extension TesseraRenderer {
 
   @MainActor
   func renderPNG(
-    snapshot: TesseraSnapshot,
+    content: some View,
+    pageSize: CGSize,
     options: ExportOptions,
   ) throws -> URL {
     let destinationURL = resolvedOutputURL(
@@ -153,9 +173,8 @@ private extension TesseraRenderer {
       fileName: options.fileName,
       fileExtension: "png",
     )
-    let pageSize = snapshot.size
     let rendererContent = makeRendererContent(
-      snapshot: snapshot,
+      artwork: content,
       options: options,
       pageSize: pageSize,
     )
@@ -206,7 +225,10 @@ private extension TesseraRenderer {
     }
 
     let rendererContent = makeRendererContent(
-      snapshot: snapshot,
+      artwork: TesseraSnapshotView(
+        snapshot: snapshot,
+        debugOverlay: options.render.showsCollisionOverlay ? .collisionShapes : .none,
+      ),
       options: options,
       pageSize: pageSize,
     )
@@ -236,17 +258,14 @@ private extension TesseraRenderer {
 
   @MainActor
   func makeRendererContent(
-    snapshot: TesseraSnapshot,
+    artwork: some View,
     options: ExportOptions,
     pageSize: CGSize,
   ) -> AnyView {
     let content = SnapshotExportRenderView(
       pageSize: pageSize,
       backgroundColor: options.backgroundColor,
-      content: TesseraSnapshotView(
-        snapshot: snapshot,
-        debugOverlay: options.render.showsCollisionOverlay ? .collisionShapes : .none,
-      ),
+      content: artwork,
     )
     if let colorScheme = options.colorScheme {
       return AnyView(content.environment(\.colorScheme, colorScheme))

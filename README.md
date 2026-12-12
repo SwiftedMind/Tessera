@@ -22,6 +22,7 @@ Tessera is a Swift package for building seamless, repeating patterns from regula
 - Fill polygon regions or alpha-mask regions.
 - Define native mosaics with collision-shape-derived masks.
 - Reuse precomputed snapshots across multiple renders and exports.
+- Reframe a repeat for a specific output and adjust individual copies around content.
 - Export to PNG or vector-friendly PDF.
 
 ## Table of Contents
@@ -43,6 +44,7 @@ Tessera is a Swift package for building seamless, repeating patterns from regula
   - [Spatial steering](#spatial-steering)
   - [Pinned symbols](#pinned-symbols)
   - [Snapshot-first rendering](#snapshot-first-rendering)
+  - [Make room in a repeating pattern](#make-room-in-a-repeating-pattern)
   - [Exporting](#exporting)
   - [Collision Shape Editor](#collision-shape-editor)
 - [Reference](#reference)
@@ -686,6 +688,42 @@ for try await event in renderer.makeSnapshotEvents(
   print(event)
 }
 ```
+
+### Make room in a repeating pattern
+
+Use a composition to frame an existing repeat for a finite output. Moving one copy of a motif leaves all its other copies and the source tile intact. Preview and export share the same logical frame.
+
+```swift
+let renderer = TesseraRenderer(pattern)
+let tile = try await renderer.makeSnapshot(
+  mode: .tile(size: CGSize(width: 256, height: 232)),
+  seed: .fixed(42)
+)
+let composition = try TesseraComposition(
+  snapshot: tile,
+  size: CGSize(width: 393, height: 852),
+  scale: 1,
+  origin: CGPoint(x: -12, y: 8),
+  effect: .flow(around: CGRect(x: 80, y: 67, width: 233, height: 194))
+)
+
+let preview = TesseraCompositionView(composition)
+let url = try renderer.exportPNG(
+  composition: composition,
+  options: .init(
+    directory: FileManager.default.temporaryDirectory,
+    fileName: "composition",
+    render: .init(scale: 3)
+  )
+)
+```
+
+- Supply the origin and protected area in output points. Here the PNG measures 1179 × 2556 pixels. Fit the preview after layout and keep the same framing when the available space changes.
+- Use `.shrink(around:amount:)` to keep centers fixed, or `.flow(around:amount:movement:bend:keepingUpright:)` for a curved sweep with local spacing correction. The rectangle describes a rounded area. Include padding for corners, shadows and wide text. Amount zero preserves the artwork. Animate movement from zero to one to travel from Shrink to Flow at a fixed amount. Rebuild the effect from each interpolated value using the same snapshot. Pinned symbols always stay in place relative to the tile.
+- Make Room estimates how tightly aligned symbols fit using the bounds and rotation of visible, unpinned symbols across one full repeat. As those bounds fill the tile, Flow keeps centers and orientations stable and sweeps a gradual change of scale and opacity around the protected area. Shrink keeps centers fixed and reduces size more strongly. This is a geometric estimate. Transparent padding, sparse artwork inside large bounds or rotated grids can change the result.
+- Individual adjustments can also lower opacity. An opacity of 1 keeps the original alpha, including any placement opacity. Tiny copies fade as they shrink.
+- To adjust individual copies, create a `TesseraComposition.Effect(maximumDisplacement:)`. The closure receives all occurrences in draw order, including nearby offscreen copies. Return adjustments keyed by occurrence ID. Translation is limited to the declared distance, rotation is relative and the scale and opacity multipliers are clamped to 0...1. Capture immutable values. Keep the origin unwrapped across periods to maintain the same IDs while panning.
+- Use a single rectangular, unclipped tile or tiled snapshot. Masked regions, clipped subgrids, mosaics, extra layers and finite canvases throw `TesseraComposition.Error.unsupportedSnapshot`. Invalid geometry and excessive repetition are rejected up front. Measure and draw each symbol inside its own SwiftUI frame, including any visual bleed. Hit testing on the original snapshot continues to use source coordinates.
 
 ### Exporting
 

@@ -522,7 +522,7 @@ enum SnapshotMaskImageCache {
 }
 
 /// Draws generated symbol placements for one render layer.
-private struct SnapshotPlacementCanvasView: View {
+struct SnapshotPlacementCanvasView: View {
   var symbols: [Symbol]
   var placements: [SnapshotPlacementDescriptor]
   var pinnedSymbols: [PinnedSymbol] = []
@@ -534,6 +534,8 @@ private struct SnapshotPlacementCanvasView: View {
   var showsCollisionShapes: Bool
   var highlightedSymbolIDs: Set<UUID>
   var symbolEmphasis: SnapshotSymbolEmphasis?
+
+  var composition: TesseraComposition?
 
   var body: some View {
     let orderedRenderEntries = makeOrderedSnapshotRenderEntries(
@@ -613,18 +615,26 @@ private struct SnapshotPlacementCanvasView: View {
         }
       }
 
+      func resolvedKey(_ entry: SnapshotRenderEntry) -> SnapshotRenderSymbolKey {
+        guard case let .generated(placement, _) = entry,
+              let count = instanceAwareVariantCountBySymbolID[placement.renderSymbolId] else {
+          return entry.symbolKey
+        }
+
+        return .generatedVariant(placement.renderSymbolId, Self.variantBucket(for: placement, variantCount: count))
+      }
+
+      if let composition {
+        composition.draw(in: context, entries: orderedRenderEntries) { entry in
+          resolvedSymbolsByKey[resolvedKey(entry)]
+        }
+        return
+      }
+
       for entry in orderedRenderEntries {
         switch entry {
         case let .generated(placedSymbol, _):
-          let resolvedSymbolKey: SnapshotRenderSymbolKey = if let variantCount =
-            instanceAwareVariantCountBySymbolID[placedSymbol.renderSymbolId] {
-            .generatedVariant(
-              placedSymbol.renderSymbolId,
-              Self.variantBucket(for: placedSymbol, variantCount: variantCount),
-            )
-          } else {
-            entry.symbolKey
-          }
+          let resolvedSymbolKey = resolvedKey(entry)
           guard let symbol = resolvedSymbolsByKey[resolvedSymbolKey] else { continue }
 
           let maxAxisScale = abs(placedSymbol.scale) * max(abs(placedSymbol.scaleX), abs(placedSymbol.scaleY))
@@ -752,7 +762,7 @@ private struct SnapshotPlacementCanvasView: View {
     }
   }
 
-  private static func variantBucket(for placement: SnapshotPlacementDescriptor, variantCount: Int) -> Int {
+  private nonisolated static func variantBucket(for placement: SnapshotPlacementDescriptor, variantCount: Int) -> Int {
     let clampedCount = max(1, variantCount)
     guard clampedCount > 1 else { return 0 }
 

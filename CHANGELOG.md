@@ -1,3 +1,8 @@
+## [Unreleased]
+
+### Added
+- **Finite compositions.** Frame a repeating snapshot and adjust individual copies across tile seams. Shrink and Flow make space around content while preserving the original tile. Tightly packed, aligned repeats gradually shift toward fading in place. Preview the composition in SwiftUI and export it as a PNG.
+
 ## [5.1.0]
 
 ### Added
