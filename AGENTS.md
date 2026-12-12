@@ -26,7 +26,7 @@ These are the defaults and conventions that keep changes consistent and easy to 
 
 ## Code Review
 
-- Use `$review-code-simplicity` for every code review.
+- Check for unnecessary complexity in every code review.
 
 ## Code Readability Skill
 
