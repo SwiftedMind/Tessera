@@ -60,8 +60,9 @@ struct SnapshotPlacementDescriptor: Hashable {
 /// One resolved composable pattern layer rendered alongside the base layer.
 struct SnapshotPatternLayer: Identifiable, @unchecked Sendable {
   var id: UUID
-  var symbols: [Symbol]
-  var placements: [SnapshotPlacementDescriptor]
+  let drawing: SnapshotLayerDrawing
+  var symbols: [Symbol] { drawing.sourceSymbols }
+  var placements: [SnapshotPlacementDescriptor] { drawing.placements }
   var offset: CGSize
   var opacity: Double
   var zIndex: Double
@@ -70,8 +71,9 @@ struct SnapshotPatternLayer: Identifiable, @unchecked Sendable {
 /// One resolved mosaic render layer inside a snapshot.
 struct SnapshotMosaicLayer: Identifiable, @unchecked Sendable {
   var id: UUID
-  var symbols: [Symbol]
-  var placements: [SnapshotPlacementDescriptor]
+  let drawing: SnapshotLayerDrawing
+  var symbols: [Symbol] { drawing.sourceSymbols }
+  var placements: [SnapshotPlacementDescriptor] { drawing.placements }
   var mask: MosaicShapeMask
   var maskDefinition: MosaicMask
   var rendering: MosaicRendering
@@ -95,12 +97,13 @@ struct SnapshotRenderModel {
   var edgeBehavior: TesseraEdgeBehavior
   var region: TesseraCanvasRegion
   var regionRendering: TesseraRegionRendering
-  var baseSymbols: [Symbol]
-  var basePlacements: [SnapshotPlacementDescriptor]
+  let baseDrawing: SnapshotLayerDrawing
+  var baseSymbols: [Symbol] { baseDrawing.sourceSymbols }
+  var basePlacements: [SnapshotPlacementDescriptor] { baseDrawing.placements }
   var baseOffset: CGSize
   var additionalLayers: [SnapshotPatternLayer] = []
   var mosaics: [SnapshotMosaicLayer]
-  var pinnedSymbols: [PinnedSymbol]
+  let pinOverlay: SnapshotLayerDrawing?
   var resolvedRegion: TesseraResolvedPolygonRegion?
   var resolvedGlobalAlphaMask: TesseraAlphaMask?
   var performanceDiagnostics: SnapshotPerformanceDiagnostics

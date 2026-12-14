@@ -69,6 +69,8 @@ struct MosaicPlacementPlanner {
         requestKey: requestKey,
       ),
     )
+    // Pins share the base draw order for a single layer. Otherwise they sit above every layer.
+    let separatePins = !inputs.pinnedSymbols.isEmpty && (!additionalLayers.isEmpty || !mosaicPlacements.layers.isEmpty)
     return TesseraSnapshot(
       mode: inputs.mode,
       size: inputs.resolvedSize,
@@ -78,12 +80,15 @@ struct MosaicPlacementPlanner {
         edgeBehavior: edgeBehavior,
         region: inputs.region,
         regionRendering: inputs.regionRendering,
-        baseSymbols: basePlacement.symbols,
-        basePlacements: basePlacement.placements,
+        baseDrawing: SnapshotLayerDrawing(
+          symbols: basePlacement.symbols,
+          placements: basePlacement.placements,
+          pins: separatePins ? [] : inputs.pinnedSymbols,
+        ),
         baseOffset: inputs.pattern.offset,
         additionalLayers: additionalLayers,
         mosaics: mosaicPlacements.layers,
-        pinnedSymbols: inputs.pinnedSymbols,
+        pinOverlay: separatePins ? SnapshotLayerDrawing(symbols: [], placements: [], pins: inputs.pinnedSymbols) : nil,
         resolvedRegion: resolvedRegion,
         resolvedGlobalAlphaMask: resolvedGlobalAlphaMask,
         performanceDiagnostics: SnapshotPerformanceDiagnostics(
@@ -578,8 +583,7 @@ private extension MosaicPlacementPlanner {
 
     return SnapshotMosaicLayer(
       id: mosaic.id,
-      symbols: symbols,
-      placements: normalizedPlacements,
+      drawing: SnapshotLayerDrawing(symbols: symbols, placements: normalizedPlacements),
       mask: mask,
       maskDefinition: mosaic.mask,
       rendering: mosaic.rendering,
@@ -729,8 +733,7 @@ private extension MosaicPlacementPlanner {
       resolvedLayers.append(
         SnapshotPatternLayer(
           id: layer.id,
-          symbols: resolved.symbols,
-          placements: normalizedPlacements,
+          drawing: SnapshotLayerDrawing(symbols: resolved.symbols, placements: normalizedPlacements),
           offset: layer.offset,
           opacity: layer.opacity,
           zIndex: layer.zIndex,

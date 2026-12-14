@@ -5,14 +5,15 @@ import Foundation
 
 public extension TesseraComposition.Effect {
   /// Shrinks copies near a rounded content area while preserving their centers.
-  /// Supply the protected rectangle in output points, including any desired padding.
+  /// Supply the protected rectangle in output points. Amounts above 1 increase clearance, up to 2.
   static func shrink(around area: CGRect, amount: CGFloat = 1) -> Self {
     makeRoom(around: area, amount: amount, movement: 0, bend: nil, keepingUpright: [])
   }
 
   /// Gently directs nearby copies around a rounded content area, then shrinks any that still intrude.
   /// Animate movement from 0 (Shrink) to 1 (Flow) without losing clearance.
-  /// Amount, movement and bend are in 0...1. Pass rendered symbol IDs to preserve their original rotation.
+  /// Amount is in 0...2. Above 1 the sweep widens and dense grids fade to clear.
+  /// Movement and bend are in 0...1. Pass rendered symbol IDs to preserve their original rotation.
   static func flow(
     around area: CGRect,
     amount: CGFloat = 1,
@@ -31,6 +32,54 @@ public extension TesseraComposition.Effect {
     )
   }
 
+  /// A cluster of nearby rounded rectangles with a shared flow distance, in output points.
+  /// Adjacent contours blend so that a motif can turn through a gap without flipping direction.
+  /// Amounts from 1 to 2 increase reach and clearance beyond the standard sweep.
+  struct FlowRegion: Sendable {
+    let contours: [CGRect]
+    let reach: CGFloat
+    let amount: CGFloat
+
+    public init(around contours: [CGRect], reach: CGFloat, amount: CGFloat = 1) {
+      self.contours = contours
+      self.reach = reach
+      self.amount = amount
+    }
+  }
+
+  /// Animate separated regions independently. Group adjacent shapes in the same region so they
+  /// share a contour and spacing pass. Where distant regions overlap, keep the tighter fit.
+  /// During a drag, preview the sweep without solving spacing between neighbors. Rebuild with
+  /// previewingDrag set to false on release to resolve final positions even if the bounds match.
+  static func flow(around regions: [FlowRegion], keepingUpright: Set<UUID> = [], previewingDrag: Bool = false) -> Self {
+    let fields = regions.compactMap { region -> RoomField? in
+      guard region.reach.isFinite, region.reach > 0, region.amount.isFinite, region.amount > 0 else { return nil }
+
+      let contours = region.contours.filter { !$0.isEmpty && !$0.isInfinite && $0.midX.isFinite && $0.midY.isFinite }
+      let bounds = contours.reduce(CGRect.null) { $0.union($1) }
+      guard !bounds.isNull, bounds.width.isFinite, bounds.height.isFinite else { return nil }
+
+      return RoomField(area: bounds, amount: region.amount, movement: 1, bend: 0.94,
+                       contours: contours, reach: expandedReach(region.reach, amount: region.amount),
+                       previewingDrag: previewingDrag)
+    }
+    var result = Self(maximumDisplacement: 2 * (fields.map(\.reach).max() ?? 0)) { copies in
+      var result: [TesseraOccurrence.ID: TesseraOccurrence.Adjustment] = [:]
+      for field in fields {
+        result.merge(field.adjustments(for: copies, keepingUpright: keepingUpright)) { a, b in
+          a.scale * a.opacity <= b.scale * b.opacity ? a : b
+        }
+      }
+      return result
+    }
+    result.roomKey = .init(fields: fields, upright: keepingUpright)
+    return result
+  }
+
+  private static func expandedReach(_ reach: CGFloat, amount: CGFloat) -> CGFloat {
+    reach * (1 + 0.5 * min(1, max(0, amount - 1)))
+  }
+
   private static func makeRoom(
     around area: CGRect,
     amount: CGFloat,
@@ -45,29 +94,46 @@ public extension TesseraComposition.Effect {
 
     let field = RoomField(
       area: area,
-      strength: min(1, amount),
+      amount: amount,
       movement: movement,
       bend: bend.map { $0.isFinite ? max(0, min(1, $0)) : 0 },
+      contours: [],
+      reach: expandedReach(max(area.width, area.height) / 2, amount: amount),
     )
     // Include stationary neighbors beyond the sweep, even when the frame cuts through the field.
-    return Self(maximumDisplacement: bend == nil ? 0 : field.reach * 2) { copies in
+    var result = Self(maximumDisplacement: bend == nil ? 0 : field.reach * 2) { copies in
       field.adjustments(for: copies, keepingUpright: keepingUpright)
     }
+    result.roomKey = .init(fields: [field], upright: keepingUpright)
+    return result
   }
 }
 
-private struct RoomField: Sendable {
+extension TesseraComposition.Effect {
+  struct RoomKey: Equatable, Sendable {
+    let fields: [RoomField]
+    let upright: Set<UUID>
+  }
+}
+
+struct RoomField: Equatable, Sendable {
   let area: CGRect
-  let strength: CGFloat
+  let amount: CGFloat
   let movement: CGFloat
   let bend: CGFloat?
 
-  /// Normalize to the long side so extending the protected area vertically doesn't double the sweep.
-  var reach: CGFloat { max(area.width, area.height) / 2 }
+  let contours: [CGRect]
+  let reach: CGFloat
+  var previewingDrag = false
+
+  private var extra: CGFloat { min(1, max(0, amount - 1)) }
+  private var strength: CGFloat { min(1, amount) }
+  private var clearance: CGFloat { reach * extra * 0.22 }
 
   struct Motif {
     let source: TesseraOccurrence
     let radius: CGFloat
+    let originalGap: CGFloat
     let amount: CGFloat
     let influence: CGFloat
     var center: CGPoint
@@ -82,43 +148,61 @@ private struct RoomField: Sendable {
     // Interlocking cells share edges. As the gaps close, transfer the motion into the
     // falloff around the contour, leaving the grid anchored and aligned.
     let packing = ease(((copies.first?.alignedCoverage ?? 0) - 0.53) / 0.28)
-    let flows = bend != nil && packing < 1
+    let resolveNeighbors = bend != nil && packing < 1 && !previewingDrag
     var motifs: [Motif] = []
     for copy in copies {
       let radius = max(copy.size.width, copy.size.height) / 2
-      guard radius > 0, !copy.isPinned || flows else { continue }
+      guard radius > 0, !copy.isPinned || resolveNeighbors else { continue }
+
+      let margin = radius + reach * (resolveNeighbors ? 3 : 1) + clearance
+      guard contours.isEmpty || area.insetBy(dx: -margin, dy: -margin).contains(copy.center) else { continue }
 
       let gap = sample(copy.center).gap
       // Retain stationary neighbors as obstacles along the outer edge of the influence band.
-      guard gap < radius + reach * (flows ? 3 : 1) else { continue }
+      guard gap < margin else { continue }
 
       let proximity = ease(1 - (gap - radius) / reach)
       // Let the closest motifs lead. This varies the path through intermediate states
       // without changing endpoints or carrying velocity between frames.
-      let lead = ease(0.55 - gap / reach) - 0.5
+      var lead = ease(0.55 - gap / reach) - 0.5
+      if !contours.isEmpty {
+        // Sweep across a cluster during the transition. The endpoints stay independent of timing.
+        let phase = area.width > area.height
+          ? abs(copy.center.x - area.midX) / area.width
+          : (copy.center.y - area.minY) / (2 * area.height)
+        lead += 0.45 - 0.9 * ease(phase * 2)
+      }
       let amount = strength + lead * strength * (1 - strength)
       let travel = movement * (1 - 0.65 * (1 - proximity) * (1 - movement))
       let influence = copy.isPinned ? 0 : amount * travel * proximity * (1 - packing)
-      var motif = Motif(source: copy, radius: radius, amount: amount, influence: influence, center: copy.center)
+      var motif = Motif(
+        source: copy,
+        radius: radius,
+        originalGap: gap,
+        amount: amount,
+        influence: influence,
+        center: copy.center,
+      )
       if let bend, influence > 0 {
         sweep(&motif, bend: bend, canTurn: !keepingUpright.contains(copy.symbolID))
       }
       motifs.append(motif)
     }
-    if flows, !motifs.isEmpty {
+    if resolveNeighbors, motifs.contains(where: { $0.influence > 0 }) {
       redistribute(&motifs)
     }
 
     var changes: [TesseraOccurrence.ID: TesseraOccurrence.Adjustment] = [:]
     for motif in motifs where !motif.source.isPinned {
-      let gap = sample(motif.center).gap
+      let gap = motif.center == motif.source.center ? motif.originalGap : sample(motif.center).gap
       guard motif.influence > 0 || gap < motif.radius + reach else { continue }
 
-      let clearance = ease((gap - reach * 0.035) / (motif.radius + reach * 0.12))
+      let shoulder = contours.isEmpty ? 0.12 : 0.28
+      let clearance = ease((gap - reach * 0.035) / (motif.radius + reach * shoulder))
       let open = 1 - motif.amount * (1 - clearance)
       let looseScale = open * motif.fit
       // Fade the last few points instead of leaving pinpricks along the rim.
-      let visibility = ease((looseScale - 0.18) / 0.30)
+      let visibility = ease((looseScale - (contours.isEmpty ? 0.18 : 0.30)) / 0.30)
       var scale = looseScale
       var opacity = visibility
       if packing > 0 {
@@ -129,7 +213,8 @@ private struct RoomField: Sendable {
         let falloff = ease((gap + motif.radius * 0.42) / (motif.radius + feather))
         let amount = motif.amount * (1 - falloff)
         scale += packing * (1 - amount * (0.55 - 0.41 * movement) - scale)
-        opacity += packing * (1 - amount * (0.96 - 0.12 * movement) - opacity)
+        let dimming = 0.96 - 0.12 * movement
+        opacity += packing * (1 - amount * (dimming + extra * (1 - dimming)) - opacity)
       }
       guard scale < 1 || opacity < 1 || motif.influence > 0 else { continue }
 
@@ -149,13 +234,42 @@ private struct RoomField: Sendable {
   /// A fourth-power contour gives the content room at the corners without square edges.
   /// Soften the gradient near its singularity so a pan through the center cannot flip a visible motif.
   private func sample(_ point: CGPoint) -> (gap: CGFloat, nx: CGFloat, ny: CGFloat) {
+    if !contours.isEmpty { return roundedSample(point) }
+
     let x = (point.x - area.midX) / (area.width / 2)
     let y = (point.y - area.midY) / (area.height / 2)
     let gx = x * x * x * reach / area.width
     let gy = y * y * y * reach / area.height
     let length = sqrt(gx * gx + gy * gy + 0.0009)
     let distance = sqrt(sqrt(x * x * x * x + y * y * y * y))
-    return ((distance - 1) * min(area.width, area.height) / 2, gx / length, gy / length)
+    return ((distance - 1) * min(area.width, area.height) / 2 - clearance, gx / length, gy / length)
+  }
+
+  /// Distance to a rounded rectangle, combined with a smooth minimum. A fixed reach keeps a
+  /// long thin shape from displacing motifs across the entire composition.
+  private func roundedSample(_ point: CGPoint) -> (gap: CGFloat, nx: CGFloat, ny: CGFloat) {
+    var gap = CGFloat.infinity
+    var nx: CGFloat = 0
+    var ny: CGFloat = 0
+    let blend = reach * 0.38
+    for rect in contours {
+      let corner = min(rect.width, rect.height) * 0.42
+      let x = abs(point.x - rect.midX) - rect.width / 2 + corner
+      let y = abs(point.y - rect.midY) - rect.height / 2 + corner
+      // Even the nearest edge cannot affect the smooth minimum outside this band.
+      if max(x, y) - corner >= gap + blend { continue }
+      let distance = hypot(max(0, x), max(0, y))
+      let next = distance + min(0, max(x, y)) - corner
+      let weight = min(1, max(0, 0.5 + 0.5 * (gap - next) / blend))
+      guard weight > 0 else { continue }
+
+      let dx = max(0, x) / max(distance, corner * 0.25)
+      let dy = max(0, y) / max(distance, corner * 0.25)
+      nx += weight * ((point.x < rect.midX ? -dx : dx) - nx)
+      ny += weight * ((point.y < rect.midY ? -dy : dy) - ny)
+      gap = weight == 1 ? next : gap + (next - gap) * weight - blend * weight * (1 - weight)
+    }
+    return (gap - clearance, nx, ny)
   }
 
   private func sweep(_ motif: inout Motif, bend: CGFloat, canTurn: Bool) {
@@ -193,19 +307,29 @@ private struct RoomField: Sendable {
       )
       var offsets = Array(repeating: CGSize.zero, count: motifs.count)
       var fits = Array(repeating: CGFloat(1), count: motifs.count)
+      // Index moving shapes only. Stationary neighbors still act as obstacles, but
+      // two stationary shapes never need to be tested against one another.
+      for index in motifs.indices where motifs[index].influence > 0 {
+        let motif = motifs[index]
+        let point = CGPoint(x: motif.center.x - bounds.minX, y: motif.center.y - bounds.minY)
+        grid.insert(colliderIndex: index, position: point, paddedRadius: motif.radius)
+      }
       for (index, motif) in motifs.enumerated() {
         let point = CGPoint(x: motif.center.x - bounds.minX, y: motif.center.y - bounds.minY)
         grid.forEachNeighbor(around: point, radius: motif.radius) { otherIndex in
+          guard motif.influence == 0 || otherIndex < index else { return }
+
           let other = motifs[otherIndex]
-          guard motif.influence > 0 || other.influence > 0 else { return }
+          let dx = motif.center.x - other.center.x
+          let dy = motif.center.y - other.center.y
+          let contact = (motif.radius + other.radius) * 0.90
+          guard dx * dx + dy * dy < contact * contact else { return }
 
           let original = hypot(
             motif.source.center.x - other.source.center.x,
             motif.source.center.y - other.source.center.y,
           )
-          let space = min(original, (motif.radius + other.radius) * 0.90)
-          let dx = motif.center.x - other.center.x
-          let dy = motif.center.y - other.center.y
+          let space = min(original, contact)
           let distance = hypot(dx, dy)
           guard distance < space else { return }
 
@@ -217,7 +341,6 @@ private struct RoomField: Sendable {
           fits[index] = min(fits[index], distance / space)
           fits[otherIndex] = min(fits[otherIndex], distance / space)
         }
-        grid.insert(colliderIndex: index, position: point, paddedRadius: motif.radius)
       }
       for index in motifs.indices where motifs[index].influence > 0 {
         let influence = motifs[index].influence

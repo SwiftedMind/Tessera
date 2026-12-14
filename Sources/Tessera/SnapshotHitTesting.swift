@@ -95,9 +95,7 @@ public extension TesseraSnapshot {
 /// One render layer of `SnapshotStaticCanvasView`, reduced to what hit testing needs.
 private struct SnapshotHitTestLayer {
   var layer: TesseraSymbolHit.Layer
-  var symbols: [Symbol]
-  var placements: [SnapshotPlacementDescriptor]
-  var pinnedSymbols: [PinnedSymbol] = []
+  let drawing: SnapshotLayerDrawing
   var offset: CGSize = .zero
   var opacity: Double = 1
   var clipMask: MosaicShapeMask?
@@ -109,7 +107,7 @@ private struct SnapshotHitTestLayer {
       return nil
     }
 
-    let leafSymbolsByID = symbols.renderableLeafLookupByID
+    let leafSymbolsByID = drawing.sourceSymbols.renderableLeafLookupByID
     // Same offset normalization as the renderer, so hits line up with what is drawn.
     let wrappedOffset = CGSize(
       width: offset.width.truncatingRemainder(dividingBy: canvasSize.width),
@@ -117,8 +115,7 @@ private struct SnapshotHitTestLayer {
     )
 
     // Render entries are ordered back to front, so the first hit from the end is the topmost symbol.
-    let entries = makeOrderedSnapshotRenderEntries(placements: placements, pinnedSymbols: pinnedSymbols)
-    for entry in entries.reversed() {
+    for entry in drawing.entries.reversed() {
       switch entry {
       case let .generated(placement, _):
         guard placement.opacity > 0, let leafSymbol = leafSymbolsByID[placement.renderSymbolId] else { continue }
@@ -188,18 +185,16 @@ private extension SnapshotRenderModel {
   /// order), mosaics in declaration order, and pinned symbols. Pinned symbols share the base layer's ordering when
   /// there are no other layers.
   func hitTestLayersFromTop() -> [SnapshotHitTestLayer] {
-    let pinnedSymbolsShareBaseLayer = mosaics.isEmpty && additionalLayers.isEmpty
     var layers: [SnapshotHitTestLayer] = []
 
-    if pinnedSymbolsShareBaseLayer == false {
-      layers.append(SnapshotHitTestLayer(layer: .pinned, symbols: [], placements: [], pinnedSymbols: pinnedSymbols))
+    if let pinOverlay {
+      layers.append(SnapshotHitTestLayer(layer: .pinned, drawing: pinOverlay))
     }
 
     for mosaic in mosaics.reversed() {
       layers.append(SnapshotHitTestLayer(
         layer: .mosaic(mosaic.id),
-        symbols: mosaic.symbols,
-        placements: mosaic.placements,
+        drawing: mosaic.drawing,
         offset: mosaic.offset,
         clipMask: mosaic.rendering.clipsToMask ? mosaic.mask : nil,
       ))
@@ -216,8 +211,7 @@ private extension SnapshotRenderModel {
     for patternLayer in additionalLayersFromTop {
       layers.append(SnapshotHitTestLayer(
         layer: .patternLayer(patternLayer.id),
-        symbols: patternLayer.symbols,
-        placements: patternLayer.placements,
+        drawing: patternLayer.drawing,
         offset: patternLayer.offset,
         opacity: patternLayer.opacity,
       ))
@@ -225,9 +219,7 @@ private extension SnapshotRenderModel {
 
     layers.append(SnapshotHitTestLayer(
       layer: .base,
-      symbols: baseSymbols,
-      placements: basePlacements,
-      pinnedSymbols: pinnedSymbolsShareBaseLayer ? pinnedSymbols : [],
+      drawing: baseDrawing,
       offset: baseOffset,
     ))
     return layers

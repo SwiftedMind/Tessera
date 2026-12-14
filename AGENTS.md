@@ -17,6 +17,12 @@ These are the defaults and conventions that keep changes consistent and easy to 
 - **Text & localization:** use the repo’s SwiftUI localization approach (String Catalog with plain `Text` / `LocalizedStringKey`).
 - **Commits:** only commit when you’re explicitly asked to.
 
+### Rendering invariants
+
+- Prepare immutable placement order and variant data once per snapshot layer. Drawing and hit testing must agree on which overlapping motif is on top, including pins, wrapped copies and clipped mosaics.
+- Resolve SwiftUI symbols inside their graphics context. Keep mutable positions and effects specific to the current composition. When optimizing Flow, include stationary shapes as obstacles and check both the drag and the settled result.
+- Profile dense and sparse patterns through planning and repeated drawing. Compare the same inputs and watch memory as well as time. Check that the exported frame matches the settled preview.
+
 ### Before you wrap up
 
 - Always build the project for all supported platforms (and run tests if your changes touch them or could reasonably affect them).

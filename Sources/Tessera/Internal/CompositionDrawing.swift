@@ -1,5 +1,6 @@
 // By Dennis Müller
 
+import os
 import SwiftUI
 
 extension TesseraComposition {
@@ -7,61 +8,45 @@ extension TesseraComposition {
   func draw(
     in context: GraphicsContext,
     entries: [SnapshotRenderEntry],
+    cache: GeometryCache?,
+    asynchronous: Bool,
     resolve: (SnapshotRenderEntry) -> GraphicsContext.ResolvedSymbol?,
   ) {
     let period = CGSize(width: snapshot.size.width * scale, height: snapshot.size.height * scale)
     let bounds = CGRect(origin: .zero, size: size)
-    var occurrences: [TesseraOccurrence] = []
-    let sources = entries.map { entry in
-      resolve(entry).map { Source(entry, symbol: $0, composition: self) }
+    let symbols = entries.map(resolve)
+    let sources = entries.indices.map { index in
+      symbols[index].map { Source(entries[index], size: $0.size, composition: self) }
     }
-    // Estimate packing once from the entire repeat. Counting on-screen copies would change it during a pan.
-    let coverage = effect == nil ? 0 : sources.reduce(CGFloat.zero) { total, source in
-      guard let source, !source.isPinned, source.opacity > 0 else { return total }
+    let displacement = effect?.maximumDisplacement ?? 0
+    let geometry = Geometry(
+      period: period,
+      size: size,
+      displacement: displacement,
+      sources: sources,
+      wraps: snapshot.renderModel.edgeBehavior == .seamlessWrapping,
+    )
+    guard let effect else {
+      geometry.forEachCopy { copy in
+        guard includesCenter?(copy.center) != false else { return }
 
-      let alignment = max(0, 1 - abs(sin(2 * source.rotation.radians)) * 3)
-      return total + source.size.width * source.size.height * alignment
-    } / (period.width * period.height)
-    for (index, source) in sources.enumerated() {
-      guard let source, source.opacity > 0 else { continue }
+        let index = copy.id.placement
+        guard let source = sources[index], let symbol = symbols[index] else { return }
 
-      let margin = source.radius + (effect?.maximumDisplacement ?? 0)
-      guard let columns = repeats(around: source.anchor.x, period: period.width, length: size.width, margin: margin),
-            let rows = repeats(around: source.anchor.y, period: period.height, length: size.height, margin: margin)
-      else { continue }
-
-      for row in rows {
-        for column in columns {
-          let center = CGPoint(
-            x: source.anchor.x + CGFloat(column) * period.width,
-            y: source.anchor.y + CGFloat(row) * period.height,
-          )
-          guard effect != nil else {
-            source.draw(in: context, at: center, adjustment: .init())
-            continue
-          }
-
-          occurrences.append(TesseraOccurrence(
-            id: .init(placement: index, column: column, row: row),
-            symbolID: source.id,
-            center: center,
-            size: source.size,
-            rotation: source.rotation,
-            isPinned: source.isPinned,
-            alignedCoverage: coverage,
-          ))
-        }
+        source.draw(symbol, in: context, at: copy.center, adjustment: .init())
       }
+      return
     }
 
-    guard let effect else { return }
+    let copies = cache?.lookup(geometry) ?? geometry.occurrences()
+    let frame = cache?.frame(geometry, effect, copies, asynchronous)
+      ?? GeometryCache.Frame(geometry, effect, copies)
+    for occurrence in frame.copies {
+      let index = occurrence.id.placement
+      guard let source = frame.geometry.sources[index], let symbol = symbols[index] else { continue }
 
-    let changes = effect.adjustments(occurrences)
-    for occurrence in occurrences {
-      guard let source = sources[occurrence.id.placement] else { continue }
-
-      let change = occurrence.isPinned ? nil : changes[occurrence.id]
-      let adjustment = change?.bounded(by: effect.maximumDisplacement) ?? .init()
+      let change = occurrence.isPinned ? nil : frame.changes[occurrence.id]
+      let adjustment = change?.bounded(by: frame.geometry.displacement) ?? .init()
       guard adjustment.scale > 0, adjustment.opacity > 0 else { continue }
 
       let center = CGPoint(
@@ -69,25 +54,151 @@ extension TesseraComposition {
         y: occurrence.center.y + adjustment.translation.height,
       )
       let radius = source.radius * adjustment.scale
-      guard bounds.insetBy(dx: -radius, dy: -radius).contains(center) else { continue }
+      guard bounds.insetBy(dx: -radius, dy: -radius).contains(center),
+            includesCenter?(center) != false else { continue }
 
-      source.draw(in: context, at: center, adjustment: adjustment)
+      source.draw(symbol, in: context, at: center, adjustment: adjustment)
     }
   }
 
-  private func repeats(around center: CGFloat, period: CGFloat, length: CGFloat, margin: CGFloat) -> ClosedRange<Int>? {
-    guard let first = Int(exactly: ceil((-margin - center) / period)),
-          let last = Int(exactly: floor((length + margin - center) / period)),
-          first <= last else { return nil }
+  /// Keep one layout per canvas. Resolved symbols belong to their drawing context and never enter the cache.
+  final class GeometryCache: Sendable {
+    typealias Changes = [TesseraOccurrence.ID: TesseraOccurrence.Adjustment]
+    fileprivate struct Frame: Sendable {
+      let geometry: Geometry
+      let key: Effect.RoomKey?
+      let copies: [TesseraOccurrence]
+      let changes: Changes
 
-    return first...last
+      init(_ geometry: Geometry, _ effect: Effect, _ copies: [TesseraOccurrence]) {
+        self.geometry = geometry
+        key = effect.roomKey
+        self.copies = copies
+        changes = effect.adjustments(copies)
+      }
+    }
+
+    @MainActor @Observable final class Signal {
+      nonisolated init() {}
+      var revision = 0
+    }
+
+    let signal = Signal()
+    private let result = OSAllocatedUnfairLock<(last: Frame?, busy: Bool)>(initialState: (nil, false))
+    private let entry = OSAllocatedUnfairLock<(Geometry, [TesseraOccurrence])?>(initialState: nil)
+
+    /// Bound preview work to one solve at a time. Completion invalidates just this canvas,
+    /// which requests the newest inputs. Exports never use an approximate frame.
+    fileprivate func frame(_ geometry: Geometry, _ effect: Effect, _ copies: [TesseraOccurrence],
+                           _ asynchronous: Bool) -> Frame {
+      guard let key = effect.roomKey, copies.count <= 16384 else { return Frame(geometry, effect, copies) }
+
+      let (last, busy) = result.withLock { $0 }
+      if let last, last.key == key, last.geometry == geometry { return last }
+
+      // An adjustment is only valid for the positions it was computed from. While panning,
+      // even the same occurrence ID may have moved inside a protected area or wrapped a tile.
+      guard asynchronous, let last, last.geometry.size == geometry.size,
+            last.geometry.sources.count == geometry.sources.count,
+            zip(last.geometry.sources, geometry.sources).allSatisfy({ $0?.id == $1?.id }) else {
+        let frame = Frame(geometry, effect, copies)
+        result.withLock { $0.last = frame }
+        return frame
+      }
+
+      if !busy, result.withLock({ state in
+        guard !state.busy else { return false }
+
+        state.busy = true
+        return true
+      }) {
+        Task.detached(priority: .userInitiated) { [self] in
+          let computed = Frame(geometry, effect, copies)
+          result.withLock { $0 = (computed, false) }
+          await MainActor.run { signal.revision &+= 1 }
+        }
+      }
+      return last
+    }
+
+    fileprivate func lookup(_ geometry: Geometry) -> [TesseraOccurrence] {
+      if let cached = entry.withLock({ $0 }), cached.0 == geometry { return cached.1 }
+      let copies = geometry.occurrences()
+      // Avoid retaining large export buffers between frames.
+      if copies.count <= 16384 { entry.withLock { $0 = (geometry, copies) } }
+      return copies
+    }
   }
 
-  private struct Source {
-    let symbol: GraphicsContext.ResolvedSymbol
+  fileprivate struct Geometry: Equatable, Sendable {
+    let period: CGSize
+    let size: CGSize
+    let displacement: CGFloat
+    let sources: [Source?]
+    let wraps: Bool
+
+    func occurrences() -> [TesseraOccurrence] {
+      var result: [TesseraOccurrence] = []
+      forEachCopy { result.append($0) }
+      return result
+    }
+
+    func forEachCopy(_ visit: (TesseraOccurrence) -> Void) {
+      // Estimate packing once from the entire repeat. Counting on-screen copies would change it during a pan.
+      let coverage = sources.reduce(CGFloat.zero) { total, source in
+        guard let source, !source.isPinned, source.opacity > 0 else { return total }
+
+        let alignment = max(0, 1 - abs(sin(2 * source.rotation.radians)) * 3)
+        return total + source.size.width * source.size.height * alignment
+      } / (period.width * period.height)
+      for (index, source) in sources.enumerated() {
+        guard let source, source.opacity > 0 else { continue }
+
+        let margin = source.radius + displacement
+        guard let columns = repeats(around: source.anchor.x, period: period.width, length: size.width, margin: margin),
+              let rows = repeats(around: source.anchor.y, period: period.height, length: size.height, margin: margin)
+        else { continue }
+
+        for row in rows {
+          for column in columns {
+            let center = CGPoint(
+              x: source.anchor.x + CGFloat(column) * period.width,
+              y: source.anchor.y + CGFloat(row) * period.height,
+            )
+            visit(TesseraOccurrence(
+              id: .init(placement: index, column: column, row: row),
+              symbolID: source.id,
+              tilePosition: source.position,
+              isMirroredX: source.scaleX < 0,
+              isMirroredY: source.scaleY < 0,
+              opacity: source.opacity,
+              center: center,
+              size: source.size,
+              rotation: source.rotation,
+              isPinned: source.isPinned,
+              alignedCoverage: coverage,
+            ))
+          }
+        }
+      }
+    }
+
+    private func repeats(around center: CGFloat, period: CGFloat, length: CGFloat,
+                         margin: CGFloat) -> ClosedRange<Int>? {
+      if !wraps { return center >= -margin && center <= length + margin ? 0...0 : nil }
+      guard let first = Int(exactly: ceil((-margin - center) / period)),
+            let last = Int(exactly: floor((length + margin - center) / period)),
+            first <= last else { return nil }
+
+      return first...last
+    }
+  }
+
+  fileprivate struct Source: Equatable, Sendable {
     let id: UUID
     let isPinned: Bool
     let opacity: Double
+    let position: CGPoint
     let anchor: CGPoint
     let rotation: Angle
     let scaleX: CGFloat
@@ -95,9 +206,7 @@ extension TesseraComposition {
     let size: CGSize
     let radius: CGFloat
 
-    init(_ entry: SnapshotRenderEntry, symbol: GraphicsContext.ResolvedSymbol, composition: TesseraComposition) {
-      self.symbol = symbol
-      let position: CGPoint
+    init(_ entry: SnapshotRenderEntry, size symbolSize: CGSize, composition: TesseraComposition) {
       switch entry {
       case let .generated(placement, _):
         let offset = composition.snapshot.renderModel.baseOffset
@@ -121,11 +230,16 @@ extension TesseraComposition {
         x: composition.origin.x + position.x * composition.scale,
         y: composition.origin.y + position.y * composition.scale,
       )
-      size = CGSize(width: symbol.size.width * abs(scaleX), height: symbol.size.height * abs(scaleY))
+      size = CGSize(width: symbolSize.width * abs(scaleX), height: symbolSize.height * abs(scaleY))
       radius = hypot(size.width, size.height) / 2 + 2
     }
 
-    func draw(in context: GraphicsContext, at center: CGPoint, adjustment: TesseraOccurrence.Adjustment) {
+    func draw(
+      _ symbol: GraphicsContext.ResolvedSymbol,
+      in context: GraphicsContext,
+      at center: CGPoint,
+      adjustment: TesseraOccurrence.Adjustment,
+    ) {
       var layer = context
       layer.opacity *= max(0, min(1, opacity)) * adjustment.opacity
       layer.translateBy(x: center.x, y: center.y)
