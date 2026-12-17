@@ -23,6 +23,8 @@ public enum LatticeGeometry: Hashable, Sendable {
   case herringbone
   /// Woven basketweave lattice alternating horizontal and vertical pairs in a 2x2 repeating block.
   case basketweave
+  /// Repeated groups or continuous paths. Amount controls spread or displacement in 0...1.
+  case rhythm(LatticeRhythm, amount: Double = 0.5)
   /// Custom 2D Bravais lattice defined by two basis vectors in cell-size units.
   ///
   /// For example, `(dx: 1, dy: 0)` and `(dx: 0.5, dy: 1)` reproduces a half-shifted brick lattice.
@@ -31,6 +33,7 @@ public enum LatticeGeometry: Hashable, Sendable {
   /// Number of placement sites generated inside each base lattice cell.
   public var sitesPerCell: Int {
     switch self {
+    case let .rhythm(rhythm, _): rhythm.sitesPerCell
     case .square, .brick, .halfDrop, .custom:
       1
     case .diamond, .hexagonal, .triangular, .herringbone, .basketweave:
@@ -45,6 +48,7 @@ public enum LatticeGeometry: Hashable, Sendable {
     switch self {
     case .hexagonal:
       3.0.squareRoot()
+    case let .rhythm(rhythm, _): rhythm.naturalCellAspectRatio
     case .square, .brick, .halfDrop, .diamond, .triangular, .herringbone, .basketweave, .custom:
       1
     }

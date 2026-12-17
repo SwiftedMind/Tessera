@@ -8,6 +8,7 @@ extension TesseraComposition {
   func draw(
     in context: GraphicsContext,
     entries: [SnapshotRenderEntry],
+    gridBands: [Int],
     cache: GeometryCache?,
     asynchronous: Bool,
     resolve: (SnapshotRenderEntry) -> GraphicsContext.ResolvedSymbol?,
@@ -24,6 +25,7 @@ extension TesseraComposition {
       size: size,
       displacement: displacement,
       sources: sources,
+      gridBands: gridBands,
       wraps: snapshot.renderModel.edgeBehavior == .seamlessWrapping,
     )
     guard let effect else {
@@ -135,15 +137,28 @@ extension TesseraComposition {
     let size: CGSize
     let displacement: CGFloat
     let sources: [Source?]
+    let gridBands: [Int]
     let wraps: Bool
 
     func occurrences() -> [TesseraOccurrence] {
       var result: [TesseraOccurrence] = []
-      forEachCopy { result.append($0) }
+      enumerateCopies { result.append($0) }
+      if !gridBands.isEmpty, wraps {
+        result.sort { (gridBands[$0.id.placement], $0.center.y, $0.center.x) < (
+          gridBands[$1.id.placement],
+          $1.center.y,
+          $1.center.x,
+        ) }
+      }
       return result
     }
 
     func forEachCopy(_ visit: (TesseraOccurrence) -> Void) {
+      if gridBands.isEmpty || !wraps { enumerateCopies(visit) }
+      else { occurrences().forEach(visit) }
+    }
+
+    private func enumerateCopies(_ visit: (TesseraOccurrence) -> Void) {
       // Estimate packing once from the entire repeat. Counting on-screen copies would change it during a pan.
       let coverage = sources.reduce(CGFloat.zero) { total, source in
         guard let source, !source.isPinned, source.opacity > 0 else { return total }
@@ -204,6 +219,7 @@ extension TesseraComposition {
     let scaleX: CGFloat
     let scaleY: CGFloat
     let size: CGSize
+    let tint: Color.Resolved?
     let radius: CGFloat
 
     init(_ entry: SnapshotRenderEntry, size symbolSize: CGSize, composition: TesseraComposition) {
@@ -212,6 +228,7 @@ extension TesseraComposition {
         let offset = composition.snapshot.renderModel.baseOffset
         position = CGPoint(x: placement.position.x + offset.width, y: placement.position.y + offset.height)
         id = placement.renderSymbolId
+        tint = placement.tint
         isPinned = false
         opacity = placement.opacity
         rotation = .radians(placement.rotationRadians)
@@ -220,6 +237,7 @@ extension TesseraComposition {
       case let .pinned(pin, _):
         position = pin.resolvedPosition(in: composition.snapshot.size)
         id = pin.id
+        tint = nil
         isPinned = true
         opacity = 1
         rotation = pin.rotation
@@ -245,6 +263,7 @@ extension TesseraComposition {
       layer.translateBy(x: center.x, y: center.y)
       layer.rotate(by: rotation + adjustment.rotation)
       layer.scaleBy(x: scaleX * adjustment.scale, y: scaleY * adjustment.scale)
+      if let tint { layer.applyPlacementTint(tint) }
       layer.draw(symbol, at: .zero, anchor: .center)
     }
   }

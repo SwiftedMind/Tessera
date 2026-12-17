@@ -85,12 +85,6 @@ struct CollisionTransform: Sendable {
   var rotation: CGFloat
   /// Uniform scale factor.
   var scale: CGFloat
-
-  init(position: CGPoint, rotation: CGFloat, scale: CGFloat) {
-    self.position = position
-    self.rotation = rotation
-    self.scale = scale
-  }
 }
 
 public extension CollisionShape {
@@ -254,6 +248,18 @@ public extension CollisionShape {
         y: center.y + sin(angleRadians) * radius,
       )
       points.append(point)
+    }
+  }
+}
+
+public extension CollisionShape {
+  /// Local area used to compare symbol footprints. Overlapping parts count separately.
+  var footprintArea: CGFloat {
+    switch self {
+    case let .circle(_, r): .pi * r * r
+    case let .rectangle(_, size): size.width * size.height
+    default:
+      CollisionMath.polygonPointSets(for: self).reduce(0) { $0 + abs(CollisionMath.polygonSignedArea($1)) }
     }
   }
 }

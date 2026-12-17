@@ -19,6 +19,8 @@ extension ShapePlacementEngine {
     }
 
     let selectedIndex: Int = switch symbolDescriptor.choiceStrategy {
+    case .stableWeightedRandom:
+      stableChoiceIndex(for: symbolDescriptor.choices, randomGenerator: &randomGenerator)
     case .weightedRandom:
       randomWeightedChoiceIndex(
         for: symbolDescriptor.choices,
@@ -42,6 +44,27 @@ extension ShapePlacementEngine {
       randomGenerator: &randomGenerator,
       sequenceState: &sequenceState,
     )
+  }
+
+  /// An exponential race gives each member probability weight / sum(weights). Consume one
+  /// draw even for zero weights so crossing zero never shifts the following members' draws.
+  private static func stableChoiceIndex(
+    for choices: [PlacementSymbolDescriptor],
+    randomGenerator: inout some RandomNumberGenerator,
+  ) -> Int {
+    var winner: Int?
+    var best = Double.infinity
+    for (index, choice) in choices.enumerated() {
+      let u = Double.random(in: 0..<1, using: &randomGenerator)
+      guard choice.weight.isFinite, choice.weight > 0 else { continue }
+
+      let score = -log1p(-u) / choice.weight
+      if score < best {
+        best = score
+        winner = index
+      }
+    }
+    return winner ?? Int.random(in: choices.indices, using: &randomGenerator)
   }
 
   private static func randomWeightedChoiceIndex(

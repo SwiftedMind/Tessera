@@ -1,7 +1,14 @@
 ## [Unreleased]
 
 ### Added
+- Limit scale and rotation fields to selected leaf symbols in organic, grid and lattice placements.
+- **Individual placements.** Read the original position, collider area and displayed center of a generated shape. Move, scale, turn, tint, copy and replace individual placements across repeats, compositions and exports.
+- **Stable weighted choices.** Opt in to independent scores at each site so changing one weight keeps the other shapes in the same relative order.
+- **Lattice rhythms.** Arrange independently chosen motifs in clusters, currents, bouquets, constellations or drifting rows. Use the same sites for illustrations and final placement.
 - **Finite compositions.** Frame a fixed or repeating snapshot and adjust individual placements. Keep whole shapes along a boundary by filtering their final centers. Interactive Flow can defer spacing corrections while dragging a region or pattern. During a pan, the preview keeps each set of adjustments with its matching placements. Snapshots prepare base draw order and symbol variants once. Flow skips collision checks between stationary shapes. SwiftUI reuses unchanged room adjustments and can calculate new ones asynchronously. Shrink and Flow make space around content while preserving the original tile. Tightly packed, aligned repeats gradually shift toward fading in place. Inspect source positions and reflections, save occurrence IDs and compose effects over a subset of copies. Preview the composition in SwiftUI and export it as a PNG.
+
+### Fixed
+- Overlapping grid cells now keep their drawing order across repeat edges. Hit testing follows the visible stacking order.
 
 ## [5.1.0]
 

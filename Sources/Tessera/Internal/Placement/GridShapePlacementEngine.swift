@@ -646,15 +646,18 @@ enum GridShapePlacementEngine {
 
     let scaleMultiplier = max(
       0,
-      scaleMultiplierEvaluator?.value(at: position) ?? 1,
+      scaleMultiplierEvaluator?.transformValue(at: position, for: selectedRenderSymbol.id) ?? 1,
     )
     let baseScale = selectedRenderSymbol.resolvedScaleRange.lowerBound
     let scale = max(0, baseScale * scaleMultiplier)
     let rotationMultiplier = max(
       0,
-      rotationMultiplierEvaluator?.value(at: position) ?? 1,
+      rotationMultiplierEvaluator?.transformValue(at: position, for: selectedRenderSymbol.id) ?? 1,
     )
-    let rotationOffsetDegrees = rotationOffsetDegreesEvaluator?.value(at: position) ?? 0
+    let rotationOffsetDegrees = rotationOffsetDegreesEvaluator?.transformValue(
+      at: position,
+      for: selectedRenderSymbol.id,
+    ) ?? 0
     let rotationOffsetRadians = rotationOffsetDegrees * Double.pi / 180
     let rotationRadians = baseRotationRadians * rotationMultiplier + rotationOffsetRadians
 

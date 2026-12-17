@@ -526,6 +526,7 @@ private extension MosaicPlacementPlanner {
     let hasMorphField = morphEvaluator != nil
     var occurrenceCountsByRenderSymbolID: [UUID: Int] = [:]
 
+    let isGrid = if case .grid = placement { true } else { false }
     let snapshotPlacements: [SnapshotPlacementDescriptor] = placements.map { descriptor in
       let metadata = metadataBySymbolID[descriptor.symbolId]
       let occurrenceIndex = occurrenceCountsByRenderSymbolID[descriptor.renderSymbolId, default: 0]
@@ -553,6 +554,7 @@ private extension MosaicPlacementPlanner {
         opacity: descriptor.opacity,
         clipRect: descriptor.clipRect,
         occurrenceIndex: occurrenceIndex,
+        isGridCell: isGrid,
         instanceSeed: instanceSeed,
         morphProgress: clampedMorph,
         hasMorphField: hasMorphField,
@@ -1048,6 +1050,8 @@ enum TesseraFingerprintBuilder {
 
   private static func combine(choiceStrategy: TesseraSymbolChoiceStrategy, into hasher: inout DeterministicHasher) {
     switch choiceStrategy {
+    case .stableWeightedRandom:
+      hasher.combine(3)
     case .weightedRandom:
       hasher.combine(0)
     case .sequence:
@@ -1191,6 +1195,10 @@ enum TesseraFingerprintBuilder {
       hasher.combine(6)
     case .basketweave:
       hasher.combine(7)
+    case let .rhythm(rhythm, amount):
+      hasher.combine(9)
+      hasher.combine(rhythm.rawValue)
+      hasher.combine(amount)
     case let .custom(basisU, basisV):
       hasher.combine(8)
       hasher.combine(basisU.dx)
@@ -1374,6 +1382,10 @@ enum TesseraFingerprintBuilder {
     }
 
     hasher.combine(1)
+    if let ids = steeringField.transformSymbolIDs {
+      hasher.combine(ids.count)
+      for id in ids.sorted(by: { $0.uuidString < $1.uuidString }) { hasher.combine(id) }
+    }
     hasher.combine(steeringField.values.lowerBound)
     hasher.combine(steeringField.values.upperBound)
     switch steeringField.shape {

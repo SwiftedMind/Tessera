@@ -1,0 +1,153 @@
+// By Dennis Müller
+
+import SwiftUI
+
+public extension TesseraSnapshot {
+  /// One generated base placement, before edits and before the pattern's shared offset.
+  struct BasePlacement: Sendable {
+    public let symbolID: UUID
+    public let originalSymbolID: UUID
+    public let copyID: UUID?
+    public let placedSymbolID: UUID
+    public let center: CGPoint
+    public let displayedCenter: CGPoint
+    public let radius: CGFloat
+    /// Generated orientation in radians and uniform scale, before manual edits.
+    public let angle: Double
+    public let scale: CGFloat
+    /// Area of the scaled collider. Multiple parts may overlap.
+    public let area: CGFloat
+    public let isEditable: Bool
+  }
+
+  struct PlacementEdit: Sendable {
+    public var center: CGPoint
+    public var rotation: Angle
+    public var scale: CGFloat = 1
+    public var tint: Color.Resolved?
+    public init(center: CGPoint, rotation: Angle = .zero, tint: Color.Resolved? = nil) {
+      self.center = center
+      self.rotation = rotation
+      self.tint = tint
+    }
+  }
+
+  var baseOffset: CGSize { renderModel.baseOffset }
+  var wrapsPlacements: Bool { renderModel.edgeBehavior == .seamlessWrapping }
+
+  /// Indexed by a base hit's placementIndex. Never reuse indices across snapshots.
+  var originalBasePlacements: [BasePlacement] {
+    let source = renderModel.originalBaseDrawing ?? renderModel.baseDrawing
+    let geometry = source.sourceSymbols.renderableLeafLookupByID.mapValues { symbol in
+      let shape = symbol.collisionShape
+      return (radius: shape.boundingRadius(), area: shape.footprintArea)
+    }
+    return source.placements.enumerated().map { index, placement in
+      let scale = abs(placement.scale) * max(abs(placement.scaleX), abs(placement.scaleY))
+      let shape = geometry[placement.renderSymbolId]
+      let radius = (shape?.radius ?? 0) * scale
+      let area = (shape?.area ?? 0) * placement.scale * placement.scale * abs(placement.scaleX * placement.scaleY)
+      return BasePlacement(symbolID: placement.renderSymbolId,
+                           originalSymbolID: renderModel.baseStructure
+                             .flatMap {
+                               $0.generated.placements.indices.contains(index) ? $0.generated.placements[index]
+                                 .renderSymbolId : nil
+                             } ?? placement.renderSymbolId,
+                           copyID: renderModel.baseStructure?.copies[index], placedSymbolID: placement.symbolId,
+                           center: placement.position,
+                           displayedCenter: renderModel.baseDrawing.placements[index].position, radius: radius,
+                           angle: placement.rotationRadians, scale: placement.scale, area: area,
+                           isEditable: placement.clipRect == nil && placement.opacity > 0 && radius > 0)
+    }
+  }
+
+  /// Discard transforms, substitutions and copies before replaying a document.
+  var generatedBase: Self {
+    var copy = self
+    copy.renderModel.baseDrawing = renderModel.baseStructure?.generated ?? renderModel
+      .originalBaseDrawing ?? renderModel.baseDrawing
+    copy.renderModel.originalBaseDrawing = nil
+    copy.renderModel.baseStructure = nil
+    return copy
+  }
+
+  /// Make a new immutable set of sites once per structural edit. Replacements
+  /// inherit the slot's reach, so substituting a large leaf for a dot is safe.
+  /// Indices refer to the unmodified planner output.
+  func arrangingBasePlacements(replacing: [Int: UUID],
+                               duplicating: [(source: Int, id: UUID, center: CGPoint)]) -> Self {
+    var result = generatedBase
+    let generated = result.renderModel.baseDrawing
+    let leaves = generated.sourceSymbols.renderableLeafLookupByID
+    var placements = generated.placements
+    func replace(_ i: Int, with id: UUID) {
+      guard placements.indices.contains(i), placements[i].clipRect == nil,
+            let old = leaves[placements[i].renderSymbolId], let new = leaves[id] else { return }
+
+      let radius = new.collisionShape.boundingRadius()
+      let previous = old.collisionShape.boundingRadius()
+      guard radius.isFinite, previous.isFinite, radius > 0, previous > 0 else { return }
+
+      placements[i].scale *= previous / radius
+      placements[i].renderSymbolId = id
+    }
+    var ids: [Int: UUID] = [:]
+    for item in duplicating where generated.placements.indices.contains(item.source) {
+      var donor = generated.placements[item.source]
+      guard donor.clipRect == nil, item.center.x.isFinite, item.center.y.isFinite else { continue }
+
+      donor.position = item.center
+      ids[placements.count] = item.id
+      placements.append(donor)
+    }
+    for (index, id) in replacing { replace(index, with: id) }
+    result.renderModel.baseStructure = (generated, ids)
+    result.renderModel.baseDrawing = SnapshotLayerDrawing(
+      symbols: generated.sourceSymbols,
+      placements: placements,
+      pins: generated.pinnedSymbols,
+    )
+    return result
+  }
+
+  /// Replace all edits relative to the generated layout. Keep the planner fingerprint,
+  /// ordering, instance variants and hit geometry together, including on wrapped copies.
+  func editingBasePlacements(_ edits: [Int: PlacementEdit]) -> Self {
+    var copy = self
+    var drawing = renderModel.originalBaseDrawing ?? renderModel.baseDrawing
+    copy.renderModel.originalBaseDrawing = edits.isEmpty ? nil : drawing
+    for (index, edit) in edits where drawing.placements.indices.contains(index) {
+      guard edit.center.x.isFinite, edit.center.y.isFinite, edit.rotation.radians.isFinite,
+            drawing.placements[index].clipRect == nil else { continue }
+
+      drawing.placements[index].position = wrapsPlacements
+        ? ShapePlacementWrapping.wrappedPosition(edit.center, in: size) : edit.center
+      drawing.placements[index].rotationRadians += edit.rotation.radians
+      if edit.scale.isFinite, edit.scale > 0 { drawing.placements[index].scale *= edit.scale }
+      drawing.placements[index].tint = edit.tint
+    }
+    if !edits.isEmpty {
+      for i in drawing.entries.indices {
+        guard case let .generated(_, index) = drawing.entries[i], edits[index] != nil else { continue }
+
+        drawing.entries[i] = .generated(drawing.placements[index], placementSequence: index)
+      }
+    }
+    copy.renderModel.baseDrawing = drawing
+    return copy
+  }
+}
+
+extension GraphicsContext {
+  /// Preserve some of the original shading and secondary detail in multicolor symbols.
+  mutating func applyPlacementTint(_ tint: Color.Resolved) {
+    var matrix = ColorMatrix()
+    matrix.r1 = 0.28
+    matrix.g2 = 0.28
+    matrix.b3 = 0.28
+    matrix.r4 = tint.red * 0.72
+    matrix.g4 = tint.green * 0.72
+    matrix.b4 = tint.blue * 0.72
+    addFilter(.colorMatrix(matrix))
+  }
+}

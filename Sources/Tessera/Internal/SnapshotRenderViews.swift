@@ -493,12 +493,68 @@ enum SnapshotMaskImageCache {
 struct SnapshotLayerDrawing {
   let sourceSymbols: [Symbol]
   let symbols: [Symbol]
-  let placements: [SnapshotPlacementDescriptor]
+  var placements: [SnapshotPlacementDescriptor]
   let pinnedSymbols: [PinnedSymbol]
-  let entries: [SnapshotRenderEntry]
+  var entries: [SnapshotRenderEntry]
   let variantCounts: [UUID: Int]
   let variants: [ResolvedSymbolVariant]
   let hasClippedPlacements: Bool
+  /// Grid repeats continue in reading order across tile boundaries. Keep each source at its
+  /// existing depth, including pins interleaved with generated content.
+  let gridBands: [Int]
+
+  static func gridBands(for entries: [SnapshotRenderEntry]) -> [Int] {
+    guard entries.contains(where: { if case let .generated(p, _) = $0 { p.isGridCell } else { false } })
+    else { return [] }
+
+    var band = 0
+    var previous: UUID?
+    return entries.enumerated().map { index, entry in
+      guard case let .generated(p, _) = entry, p.isGridCell else {
+        previous = nil
+        return index
+      }
+
+      if previous != p.symbolId { band = index }
+      previous = p.symbolId
+      return band
+    }
+  }
+
+  struct GridCopy {
+    let index: Int
+    let offset: CGPoint
+    let center: CGPoint
+  }
+
+  func gridCopies(
+    offsets: [CGPoint],
+    visibleBounds: ((SnapshotRenderEntry) -> CGRect)? = nil,
+    includes: (SnapshotRenderEntry, CGPoint) -> Bool = { _, _ in true },
+  ) -> [GridCopy] {
+    guard !gridBands.isEmpty, offsets.count > 1 else { return [] }
+
+    var copies: [GridCopy] = []
+    copies.reserveCapacity(entries.count)
+    for (index, entry) in entries.enumerated() {
+      guard case let .generated(placement, _) = entry else {
+        copies.append(GridCopy(index: index, offset: .zero, center: .zero))
+        continue
+      }
+
+      let bounds = visibleBounds?(entry) ?? .infinite
+      for offset in offsets {
+        let center = CGPoint(x: placement.position.x + offset.x, y: placement.position.y + offset.y)
+        if bounds.contains(center), includes(entry, center) { copies.append(GridCopy(
+          index: index,
+          offset: offset,
+          center: center,
+        )) }
+      }
+    }
+    copies.sort { (gridBands[$0.index], $0.center.y, $0.center.x) < (gridBands[$1.index], $1.center.y, $1.center.x) }
+    return copies
+  }
 
   init(symbols source: [Symbol], placements: [SnapshotPlacementDescriptor], pins: [PinnedSymbol] = []) {
     sourceSymbols = source
@@ -507,6 +563,7 @@ struct SnapshotLayerDrawing {
     self.placements = placements
     pinnedSymbols = pins
     entries = makeOrderedSnapshotRenderEntries(placements: placements, pinnedSymbols: pins)
+    gridBands = Self.gridBands(for: entries)
     hasClippedPlacements = placements.contains { $0.clipRect != nil }
     variantCounts = symbols.reduce(into: [:]) { counts, symbol in
       if symbol.isInstanceAware { counts[symbol.id] = max(1, symbol.variantCount) }
@@ -677,6 +734,7 @@ struct SnapshotPlacementCanvasView: View {
         composition.draw(
           in: context,
           entries: orderedRenderEntries,
+          gridBands: drawing.gridBands,
           cache: compositionGeometry,
           asynchronous: rendersAsynchronously,
         ) { entry in
@@ -685,7 +743,21 @@ struct SnapshotPlacementCanvasView: View {
         return
       }
 
-      for entry in orderedRenderEntries {
+      let copies = drawing.gridCopies(offsets: offsets, visibleBounds: { entry in
+        guard case let .generated(p, _) = entry,
+              let symbol = resolvedSymbolsByKey[resolvedKey(entry)] else { return .null }
+
+        let radius = hypot(symbol.size.width, symbol.size.height) * 0.5 * abs(p.scale) * max(
+          abs(p.scaleX),
+          abs(p.scaleY),
+        ) + 2
+        return showsCollisionShapes ? .infinite : CGRect(
+          origin: CGPoint(x: -wrappedOffset.width, y: -wrappedOffset.height), size: drawSize,
+        ).insetBy(dx: -radius, dy: -radius)
+      })
+      let wrappedGrid = !drawing.gridBands.isEmpty && offsets.count > 1
+      for index in 0..<(wrappedGrid ? copies.count : orderedRenderEntries.count) {
+        let entry = orderedRenderEntries[wrappedGrid ? copies[index].index : index]
         switch entry {
         case let .generated(placedSymbol, _):
           let resolvedSymbolKey = resolvedKey(entry)
@@ -696,9 +768,10 @@ struct SnapshotPlacementCanvasView: View {
           let baseX = wrappedOffset.width + placedSymbol.position.x
           let baseY = wrappedOffset.height + placedSymbol.position.y
 
-          for wrapOffset in offsets {
+          for copyIndex in 0..<(wrappedGrid ? 1 : offsets.count) {
+            let wrapOffset = wrappedGrid ? copies[index].offset : offsets[copyIndex]
             // Cull off-screen wrap copies so interior symbols draw once instead of 9 times.
-            if offsets.count > 1, showsCollisionShapes == false {
+            if !wrappedGrid, offsets.count > 1, showsCollisionShapes == false {
               let drawnX = wrapOffset.x + baseX
               let drawnY = wrapOffset.y + baseY
               if drawnX + visualHalfDiagonal < 0 ||
@@ -733,6 +806,7 @@ struct SnapshotPlacementCanvasView: View {
               x: placedSymbol.scale * placedSymbol.scaleX,
               y: placedSymbol.scale * placedSymbol.scaleY,
             )
+            if let tint = placedSymbol.tint { symbolContext.applyPlacementTint(tint) }
             symbolContext.draw(symbol, at: .zero, anchor: .center)
 
             if showsCollisionShapes,

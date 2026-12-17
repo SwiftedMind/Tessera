@@ -28,6 +28,8 @@ public struct TesseraSymbolHit: Hashable, Sendable {
   public var placedSymbolID: UUID
   /// The layer that drew the symbol.
   public var layer: Layer
+  /// Index in the hit layer of this snapshot only. Pinned symbols have no generated placement.
+  public var placementIndex: Int?
 
   /// Creates a symbol hit.
   public init(symbolID: UUID, placedSymbolID: UUID, layer: Layer) {
@@ -114,35 +116,35 @@ private struct SnapshotHitTestLayer {
       height: offset.height.truncatingRemainder(dividingBy: canvasSize.height),
     )
 
-    // Render entries are ordered back to front, so the first hit from the end is the topmost symbol.
-    for entry in drawing.entries.reversed() {
+    func hits(_ entry: SnapshotRenderEntry, center: CGPoint) -> Bool {
+      guard case let .generated(placement, _) = entry, placement.opacity > 0,
+            let leaf = leafSymbolsByID[placement.renderSymbolId] else { return false }
+
+      let local = CGPoint(x: point.x - wrappedOffset.width - center.x + placement.position.x,
+                          y: point.y - wrappedOffset.height - center.y + placement.position.y)
+      if let clip = placement.clipRect, !clip.contains(local) { return false }
+      return leaf.collisionShape.containsPlacedPoint(local, position: placement.position,
+                                                     rotationRadians: placement.rotationRadians,
+                                                     scaleX: placement.scale * placement.scaleX,
+                                                     scaleY: placement.scale * placement.scaleY)
+    }
+
+    let copies = drawing.gridCopies(offsets: wrapOffsets, includes: hits)
+    let wrappedGrid = !drawing.gridBands.isEmpty && wrapOffsets.count > 1
+    for index in (0..<(wrappedGrid ? copies.count : drawing.entries.count)).reversed() {
+      let entry = drawing.entries[wrappedGrid ? copies[index].index : index]
       switch entry {
-      case let .generated(placement, _):
-        guard placement.opacity > 0, let leafSymbol = leafSymbolsByID[placement.renderSymbolId] else { continue }
-
-        let isHit = wrapOffsets.contains { wrapOffset in
-          let layerPoint = CGPoint(
-            x: point.x - wrapOffset.x - wrappedOffset.width,
-            y: point.y - wrapOffset.y - wrappedOffset.height,
-          )
-          if let clipRect = placement.clipRect, clipRect.contains(layerPoint) == false {
-            return false
-          }
-
-          return leafSymbol.collisionShape.containsPlacedPoint(
-            layerPoint,
-            position: placement.position,
-            rotationRadians: placement.rotationRadians,
-            scaleX: placement.scale * placement.scaleX,
-            scaleY: placement.scale * placement.scaleY,
-          )
-        }
-        if isHit {
-          return TesseraSymbolHit(
+      case let .generated(placement, sequence):
+        if wrappedGrid || wrapOffsets.contains(where: { offset in
+          hits(entry, center: CGPoint(x: placement.position.x + offset.x, y: placement.position.y + offset.y))
+        }) {
+          var hit = TesseraSymbolHit(
             symbolID: placement.renderSymbolId,
             placedSymbolID: placement.symbolId,
             layer: layer,
           )
+          hit.placementIndex = sequence
+          return hit
         }
 
       case let .pinned(pinnedSymbol, _):

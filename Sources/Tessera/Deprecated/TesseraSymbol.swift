@@ -7,6 +7,9 @@ import SwiftUI
 public enum TesseraSymbolChoiceStrategy: Hashable, Sendable {
   /// Picks a child using the child symbol's `weight` as relative probability.
   case weightedRandom
+  /// Each child competes independently at a seeded site. Adjusting one weight preserves the
+  /// ranking of all other children, provided the site and child order stay the same.
+  case stableWeightedRandom
   /// Picks child symbols in deterministic order (`first`, `second`, ... then wrap).
   case sequence
   /// Picks child symbols using caller-provided indices (`indices[0]`, `indices[1]`, ... then wrap).

@@ -1401,8 +1401,7 @@ enum CollisionMath {
   }
 
   private static func isStrictlyConsistentConvex(_ points: [CGPoint]) -> Bool {
-    guard points.count >= 3 else { return false }
-    guard polygonSignedArea(points) > polygonEpsilon else { return false }
+    guard points.count >= 3, polygonSignedArea(points) > polygonEpsilon else { return false }
 
     let count = points.count
     for index in 0..<count {
@@ -1717,7 +1716,7 @@ enum CollisionMath {
     )
   }
 
-  private static func polygonSignedArea(_ points: [CGPoint]) -> CGFloat {
+  static func polygonSignedArea(_ points: [CGPoint]) -> CGFloat {
     guard points.count >= 3 else { return 0 }
 
     var area: CGFloat = 0

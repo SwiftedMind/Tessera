@@ -48,7 +48,7 @@ enum LatticeShapePlacementEngine {
 
     // 1. Collect all placement sites (respecting lattice geometry + optional quadtree subdivision).
     var sites: [LatticeSite] = []
-    sites.reserveCapacity(totalCellCount * 2)
+    sites.reserveCapacity(totalCellCount * configuration.geometry.sitesPerCell)
     collectSites(
       in: resolvedGrid,
       geometry: configuration.geometry,
@@ -220,12 +220,16 @@ enum LatticeShapePlacementEngine {
           continue
         }
 
-        let steeredScale = max(0, scaleEvaluator?.value(at: position) ?? 1)
+        let steeredScale = max(0, scaleEvaluator?.transformValue(at: position, for: renderSymbol.id) ?? 1)
         let baseScale = renderSymbol.resolvedScaleRange.lowerBound
         let finalScale = max(0, baseScale * site.scaleMultiplier * symmetryScale * steeredScale)
 
-        let steeredRotMultiplier = max(0, rotationMultiplierEvaluator?.value(at: position) ?? 1)
-        let steeredRotOffsetRadians = (rotationOffsetEvaluator?.value(at: position) ?? 0) * Double.pi / 180
+        let steeredRotMultiplier = max(
+          0,
+          rotationMultiplierEvaluator?.transformValue(at: position, for: renderSymbol.id) ?? 1,
+        )
+        let steeredRotOffsetRadians = (rotationOffsetEvaluator?
+          .transformValue(at: position, for: renderSymbol.id) ?? 0) * Double.pi / 180
         let copyRotationRadians = copy.rotationDegrees * Double.pi / 180
         let finalRotationRadians = baseSiteRotationRadians * steeredRotMultiplier +
           copyRotationRadians + steeredRotOffsetRadians
@@ -354,7 +358,7 @@ enum LatticeShapePlacementEngine {
           if geometry == .basketweave, colCount.isMultiple(of: 2) == false {
             colCount += 1
           }
-        case .square, .diamond, .hexagonal, .herringbone, .custom:
+        case .square, .diamond, .hexagonal, .herringbone, .rhythm, .custom:
           break
         }
       }
@@ -711,6 +715,22 @@ enum LatticeShapePlacementEngine {
             subIndex: 1,
           ),
         )
+      }
+
+    case let .rhythm(rhythm, amount):
+      rhythm.forEachSite(
+        row: row,
+        column: column,
+        columns: grid.columnCount,
+        rows: grid.rowCount,
+        amount: amount,
+        cellAspectRatio: w / max(h, 0.001),
+      ) { index, x, y, angle, scale in
+        output.append(LatticeSite(
+          position: CGPoint(x: cellRect.midX + x * w, y: cellRect.midY + y * h),
+          baseRotationDegrees: angle, scaleMultiplier: scaleMultiplier * scale,
+          flipX: false, flipY: false, cellRow: row, cellColumn: column, subIndex: index,
+        ))
       }
 
     case let .custom(basisU, basisV):

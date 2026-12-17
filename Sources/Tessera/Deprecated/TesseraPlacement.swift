@@ -96,6 +96,10 @@ public enum PlacementModel: Hashable, Sendable {
     /// Easing applied to interpolation progress.
     public var easing: Easing
 
+    /// Limit scale and rotation steering to these rendered leaf symbols.
+    /// Other leaves retain their own transform. A nil selection affects every symbol.
+    public var transformSymbolIDs: Set<UUID>?
+
     /// Creates a linear steering field.
     public init(
       values: ClosedRange<Double>,

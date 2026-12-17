@@ -1,6 +1,7 @@
 // By Dennis Müller
 
 import CoreGraphics
+import Foundation
 
 /// Evaluates value-based steering fields in normalized tile space.
 enum ShapePlacementSteering {
@@ -25,6 +26,7 @@ enum ShapePlacementSteering {
     private var easing: PlacementModel.SteeringField.Easing
     private var canvasSize: CGSize
     private var defaultValue: Double
+    private let transformSymbolIDs: Set<UUID>?
 
     fileprivate init(
       field: PlacementModel.SteeringField,
@@ -39,6 +41,7 @@ enum ShapePlacementSteering {
       easing = field.easing
       self.canvasSize = canvasSize
       self.defaultValue = defaultValue
+      transformSymbolIDs = field.transformSymbolIDs
 
       switch field.shape {
       case let .linear(from: from, to: to):
@@ -80,6 +83,12 @@ enum ShapePlacementSteering {
           octaves: max(1, min(4, octaves)),
         )
       }
+    }
+
+    func transformValue(at position: CGPoint, for symbolID: UUID) -> Double {
+      if let transformSymbolIDs, !transformSymbolIDs.contains(symbolID) { return defaultValue }
+
+      return value(at: position)
     }
 
     func value(at position: CGPoint) -> Double {
