@@ -9,18 +9,21 @@ public struct TesseraBoundary: Sendable {
   public struct Outline: Sendable {
     public let path: Path
     public let width: CGFloat
-    public init(path: Path, width: CGFloat) {
+    /// Size repeated ornaments against the full band even as it grows into view.
+    public let fullWidth: CGFloat
+    public init(path: Path, width: CGFloat, progress: CGFloat = 1) {
       self.path = path
-      self.width = width
+      fullWidth = width
+      self.width = width * progress
     }
   }
 
   public let outline: Outline?
-  public let framed: Bool
+  public let frameProgress: CGFloat
   public let distance: @Sendable (CGPoint) -> CGFloat
 
-  public init(framed: Bool = false, outline: Outline? = nil, distance: @escaping @Sendable (CGPoint) -> CGFloat) {
-    self.framed = framed
+  public init(frameProgress: CGFloat = 0, outline: Outline? = nil, distance: @escaping @Sendable (CGPoint) -> CGFloat) {
+    self.frameProgress = frameProgress
     self.outline = outline
     self.distance = distance
   }
@@ -59,13 +62,11 @@ public struct TesseraBoundary: Sendable {
     }
   }
 
-  public static func rounded(_ rect: CGRect, radius: CGFloat, framed: Bool = false, border: CGFloat = 0) -> Self {
+  public static func rounded(
+    _ rect: CGRect, radius: CGFloat, frameProgress: CGFloat = 0, outline: Outline? = nil,
+  ) -> Self {
     let box = RoundedBox(rect, radius)
-    let outline = framed && border > 0 ? Outline(
-      path: Path(roundedRect: rect, cornerRadius: box.radius, style: .circular),
-      width: border,
-    ) : nil
-    return Self(framed: framed, outline: outline) { box.minimum(at: $0, current: .infinity) }
+    return Self(frameProgress: frameProgress, outline: outline) { box.minimum(at: $0, current: .infinity) }
   }
 }
 
@@ -75,7 +76,6 @@ public struct TesseraTile: Sendable {
   public typealias Drawing = @Sendable (inout GraphicsContext) -> Void
   public let occurrence: TesseraOccurrence
   public let boundary: TesseraBoundary
-  public var framed: Bool { boundary.framed }
   private let origin: CGPoint
   private let transform: CGAffineTransform
 
@@ -192,7 +192,7 @@ public struct TesseraTile: Sendable {
           let index = floor((point.x - origin.x) / pitch + 0.001) + floor((point.y - origin.y) / pitch + 0.001)
           checker = index.truncatingRemainder(dividingBy: 2) != 0
         }
-        vertices.append(clearance > 0 && (checker || (framed && clearance < 1.05)))
+        vertices.append(clearance > 0 && (checker || clearance < 1.05 * boundary.frameProgress))
       }
     }
     var result: [Route] = []
@@ -319,7 +319,7 @@ extension TesseraComposition {
   var protectedArea: TesseraBoundary? {
     guard let boundary, reservesBorder, let width = boundary.outline?.width else { return boundary }
 
-    return TesseraBoundary(framed: boundary.framed) { boundary.distance($0) - width }
+    return TesseraBoundary(frameProgress: boundary.frameProgress) { boundary.distance($0) - width }
   }
 }
 
@@ -337,7 +337,7 @@ extension SnapshotLayerDrawing {
 
     if case .accent = artwork[copy.symbolID], pitch > 0 {
       // Keep the entire footprint clear of the return bends and, for Frame, the extra rim.
-      let reach = pitch * (boundary.framed ? 1.9 : 0.85) + hypot(copy.size.width, copy.size.height) / 2
+      let reach = pitch * (0.85 + 1.05 * boundary.frameProgress) + hypot(copy.size.width, copy.size.height) / 2
       if boundary.distance(copy.center) < reach { return { _ in }}
       return nil
     }
