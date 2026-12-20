@@ -81,22 +81,43 @@ public struct TesseraComposition: Sendable {
   public let scale: CGFloat
   /// Position of tile (0, 0) in output points. Keep this unwrapped while dragging.
   public let origin: CGPoint
-  public let effect: Effect?
+  public private(set) var effect: Effect?
+  /// Additional layers use their own occurrence namespace. A base-only hit map must never be
+  /// updated by a sibling's effect.
+  public var additionalLayerEffect: Effect?
+  public var boundary: TesseraBoundary?
+  let reservesBorder: Bool
+  let pitch: CGFloat
+  var drawsBorder = false
+  var variants: [SnapshotRenderSymbolKey: TesseraArtwork] = [:]
+
+  @MainActor func resolvingArtwork() -> Self {
+    let drawing = snapshot.renderModel.baseDrawing
+    guard boundary != nil, let adaptations = drawing.adaptations else { return self }
+
+    var result = self
+    result.variants = adaptations.resolve(drawing.variants)
+    return result
+  }
+
+  public var includesPatternLayers: Bool { !snapshot.renderModel.additionalLayers.isEmpty }
   /// Keep whole copies by their final center in output points, including pinned copies.
   /// This runs after spacing, so changing the boundary never rearranges the pattern.
   public var includesCenter: (@Sendable (CGPoint) -> Bool)?
 
-  /// Supports one unmasked rectangular layer with optional pins. Reject unsupported clips up front.
+  /// Additional rectangular layers are opt-in. Unsupported masks and clips fail before drawing.
   public init(
     snapshot: TesseraSnapshot,
     size: CGSize,
     scale: CGFloat = 1,
     origin: CGPoint = .zero,
     effect: Effect? = nil,
+    includePatternLayers: Bool = false,
   ) throws {
     let model = snapshot.renderModel
     guard case .rectangle = model.region,
-          model.additionalLayers.isEmpty, model.mosaics.isEmpty,
+          includePatternLayers || model.additionalLayers.isEmpty, model.mosaics.isEmpty,
+          !model.additionalLayers.contains(where: \.drawing.hasClippedPlacements),
           !model.baseDrawing.hasClippedPlacements else {
       throw Error.unsupportedSnapshot
     }
@@ -111,23 +132,28 @@ public struct TesseraComposition: Sendable {
     // Reject pathological zoom levels before allocating a batch on the drawing thread.
     let columns = ceil((size.width + 2 * displacement) / period.width)
     let rows = ceil((size.height + 2 * displacement) / period.height)
-    let placements = model.baseDrawing.entries.count
+    let placements = model.additionalLayers.reduce(model.baseDrawing.entries.count) { $0 + $1.drawing.entries.count }
     if case .seamlessWrapping = model.edgeBehavior, columns * rows * CGFloat(placements) > 1_000_000 {
       throw Error.excessiveRepetition
     }
 
     self.snapshot = snapshot
+    let basePitch = model.baseDrawing.pitch
+    let layerPitch = model.additionalLayers.first { $0.drawing.pitch > 0 }?.drawing.pitch
+    pitch = (basePitch > 0 ? basePitch : layerPitch ?? 0) * scale
+    reservesBorder = snapshot.hasArtworkBorder
+    drawsBorder = snapshot.renderModel.baseDrawing.border != nil
     self.size = size
     self.scale = scale
     self.origin = origin
     self.effect = effect
+    additionalLayerEffect = effect
   }
 }
 
 /// Displays the exact logical output frame used by composition export.
 /// Fit the resulting view to the preview after layout to keep content coordinates unchanged.
 public struct TesseraCompositionView: View {
-  @State private var geometry = TesseraComposition.GeometryCache()
   public let composition: TesseraComposition
   public let rendersAsynchronously: Bool
 
@@ -137,6 +163,66 @@ public struct TesseraCompositionView: View {
   }
 
   public var body: some View {
+    let model = composition.snapshot.renderModel
+    let borderLayer = composition.boundary?.outline != nil && !composition.drawsBorder ?
+      model.additionalLayers.first(where: { $0.drawing.border != nil })?.id : nil
+    CompositionLayer(composition: composition, rendersAsynchronously: rendersAsynchronously)
+      .overlay {
+        if composition.includesPatternLayers {
+          ZStack {
+            ForEach(model.additionalLayers) { layer in
+              CompositionLayer(
+                composition: composition
+                  .layer(layer.drawing, offset: layer.offset, drawsBorder: layer.id == borderLayer),
+                rendersAsynchronously: rendersAsynchronously,
+              )
+              .opacity(layer.opacity).zIndex(layer.zIndex)
+            }
+          }
+        }
+      }
+      .overlay {
+        if let pins = model.pinOverlay {
+          CompositionLayer(
+            composition: composition.layer(pins, offset: .zero),
+            rendersAsynchronously: rendersAsynchronously,
+          )
+        }
+      }
+  }
+}
+
+private extension TesseraComposition {
+  func layer(_ drawing: SnapshotLayerDrawing, offset: CGSize, drawsBorder: Bool = false) -> Self {
+    var source = snapshot
+    source.renderModel.baseDrawing = drawing
+    source.renderModel.baseOffset = offset
+    source.renderModel.additionalLayers = []
+    var layer = Self(layerOf: self, snapshot: source)
+    layer.drawsBorder = drawsBorder
+    return layer
+  }
+
+  init(layerOf parent: Self, snapshot: TesseraSnapshot) {
+    self.snapshot = snapshot
+    size = parent.size
+    scale = parent.scale
+    origin = parent.origin
+    effect = parent.additionalLayerEffect
+    includesCenter = parent.includesCenter
+    boundary = parent.boundary
+    pitch = snapshot.renderModel.baseDrawing.pitch > 0 ? snapshot.renderModel.baseDrawing.pitch * parent.scale : parent
+      .pitch
+    reservesBorder = parent.reservesBorder
+  }
+}
+
+private struct CompositionLayer: View {
+  @State private var geometry = TesseraComposition.GeometryCache()
+  let composition: TesseraComposition
+  let rendersAsynchronously: Bool
+
+  var body: some View {
     let model = composition.snapshot.renderModel
     SnapshotPlacementCanvasView(
       drawing: model.baseDrawing,
@@ -148,7 +234,7 @@ public struct TesseraCompositionView: View {
       showsCollisionShapes: false,
       highlightedSymbolIDs: [],
       symbolEmphasis: nil,
-      composition: composition,
+      composition: composition.resolvingArtwork(),
       compositionGeometry: geometry,
     )
   }

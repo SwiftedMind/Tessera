@@ -498,6 +498,31 @@ struct SnapshotLayerDrawing {
   var entries: [SnapshotRenderEntry]
   let variantCounts: [UUID: Int]
   let variants: [ResolvedSymbolVariant]
+  let artwork: [UUID: TesseraArtwork]
+  let adaptations: VariantArtwork?
+  /// Variants belong to this immutable drawing. Only a destination using connected ink
+  /// pays for resolving the additional style, and it does so once per used bucket.
+  @MainActor final class VariantArtwork {
+    nonisolated init() {}
+    private var prepared: [SnapshotRenderSymbolKey: TesseraArtwork]?
+    func resolve(_ variants: [ResolvedSymbolVariant]) -> [SnapshotRenderSymbolKey: TesseraArtwork] {
+      if let prepared { return prepared }
+      var result: [SnapshotRenderSymbolKey: TesseraArtwork] = [:]
+      for variant in variants {
+        result[variant.id] = variant.symbol.variantArtwork?(variant.context)
+      }
+      prepared = result
+      return result
+    }
+  }
+
+  let border: TesseraArtwork.Border?
+  let upright: Set<UUID>
+  let hasConnectedArtwork: Bool
+  let respondsToRoom: Bool
+  let stationary: Set<UUID>
+  let accents: Set<UUID>
+  let pitch: CGFloat
   let hasClippedPlacements: Bool
   /// Grid repeats continue in reading order across tile boundaries. Keep each source at its
   /// existing depth, including pins interleaved with generated content.
@@ -560,6 +585,32 @@ struct SnapshotLayerDrawing {
     sourceSymbols = source
     let symbols = source.uniqueRenderableLeafSymbols
     self.symbols = symbols
+    let ids = Set(placements.map(\.renderSymbolId))
+    artwork = Dictionary(uniqueKeysWithValues: symbols.filter { ids.contains($0.id) }.map { ($0.id, $0.artwork) })
+    border = symbols.lazy.filter { ids.contains($0.id) }.compactMap { symbol -> TesseraArtwork.Border? in
+      if case let .connected(_, _, border, _) = symbol.artwork { return border }
+      return nil
+    }.first
+    let roles = artwork
+    pitch = placements.reduce(CGFloat.zero) { current, placement in
+      guard case let .connected(_, step, _, _) = roles[placement.renderSymbolId] else { return current }
+
+      return max(current, step * placement.scale * max(abs(placement.scaleX), abs(placement.scaleY)))
+    }
+    accents = Set(artwork.compactMap { id, role in
+      if case .accent = role { return id }
+      return nil
+    })
+    upright = Set(artwork.compactMap { id, role in if case .upright = role { return id }; return nil })
+    respondsToRoom = artwork.values.contains { if case .field = $0 { return false }; return true }
+    hasConnectedArtwork = artwork.values
+      .contains { if case .connected = $0 { return true }; return false }
+    stationary = Set(artwork.compactMap { id, role in
+      switch role {
+      case .connected, .field: id
+      case .motif, .upright, .accent: nil
+      }
+    })
     self.placements = placements
     pinnedSymbols = pins
     entries = makeOrderedSnapshotRenderEntries(placements: placements, pinnedSymbols: pins)
@@ -568,6 +619,7 @@ struct SnapshotLayerDrawing {
     variantCounts = symbols.reduce(into: [:]) { counts, symbol in
       if symbol.isInstanceAware { counts[symbol.id] = max(1, symbol.variantCount) }
     }
+    adaptations = symbols.contains { $0.variantArtwork != nil } ? VariantArtwork() : nil
     variants = variantCounts.isEmpty ? [] : Self.buildResolvedSymbolVariants(symbols: symbols, placements: placements)
   }
 

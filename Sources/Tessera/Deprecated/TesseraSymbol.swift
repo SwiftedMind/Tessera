@@ -41,6 +41,21 @@ public struct TesseraSymbol: Identifiable, @unchecked Sendable {
   public var choices: [TesseraSymbol]
   /// Maximum number of distinct rendered variants resolved when this symbol uses per-placement context.
   public var variantCount: Int
+  /// Geometric behavior in a destination composition. Ignored during ordinary tile rendering.
+  public var artwork: TesseraArtwork = .motif
+
+  var variantArtwork: (@MainActor (SymbolPlacementContext) -> TesseraArtwork)?
+
+  /// The optional resolver uses the same canonical context as the ordinary symbol.
+  /// Its geometry family must remain identical across variants.
+  public func adapting(as artwork: TesseraArtwork,
+                       variants: (@MainActor (SymbolPlacementContext) -> TesseraArtwork)? = nil) -> Self {
+    var copy = self
+    copy.artwork = artwork
+    if case .connected = artwork { copy.variantArtwork = variants } else { copy.variantArtwork = nil }
+    return copy
+  }
+
   private let builder: () -> AnyView
   private let contextualBuilder: ((SymbolPlacementContext) -> AnyView)?
 
@@ -175,7 +190,6 @@ public struct TesseraSymbol: Identifiable, @unchecked Sendable {
     contextualBuilder != nil && variantCount > 1
   }
 
-  @ViewBuilder
   func makeView() -> some View {
     builder()
   }

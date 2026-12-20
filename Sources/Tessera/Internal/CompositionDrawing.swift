@@ -19,8 +19,13 @@ extension TesseraComposition {
     let sources = entries.indices.map { index in
       symbols[index].map { Source(entries[index], size: $0.size, composition: self) }
     }
-    let displacement = effect?.maximumDisplacement ?? 0
+    let drawing = snapshot.renderModel.baseDrawing
+    var stationary = boundary == nil ? [] : drawing.stationary
+    if boundary != nil, pitch > 0 { stationary.formUnion(drawing.accents) }
+    let fixedGrid = !stationary.isEmpty && stationary.count == drawing.artwork.count
+    let displacement = fixedGrid ? 0 : effect?.maximumDisplacement ?? 0
     let geometry = Geometry(
+      origin: origin,
       period: period,
       size: size,
       displacement: displacement,
@@ -28,7 +33,7 @@ extension TesseraComposition {
       gridBands: gridBands,
       wraps: snapshot.renderModel.edgeBehavior == .seamlessWrapping,
     )
-    guard let effect else {
+    guard let originalEffect = effect else {
       geometry.forEachCopy { copy in
         guard includesCenter?(copy.center) != false else { return }
 
@@ -40,6 +45,26 @@ extension TesseraComposition {
       return
     }
 
+    if drawsBorder, let outline = boundary?.outline, let draw = drawing.border {
+      var background = context
+      draw(&background, outline)
+    }
+    let protected = stationary.isEmpty ? nil : protectedArea
+    if fixedGrid, let protected {
+      // A wholly connected grid has no moving neighbors or overscan. Redraw it
+      // directly at the current origin without waiting for a previous drag frame.
+      let copies = cache?.lookup(geometry) ?? geometry.occurrences()
+      for copy in copies {
+        let index = copy.id.placement
+        guard includesCenter?(copy.center) != false, let source = sources[index],
+              let symbol = symbols[index] else { continue }
+
+        let transition = drawing.transition(copy, origin: origin, boundary: protected, styles: variants, pitch: pitch)
+        source.draw(symbol, in: context, at: copy.center, adjustment: .init(), drawing: transition)
+      }
+      return
+    }
+    let effect = originalEffect.excluding(stationary)
     let copies = cache?.lookup(geometry) ?? geometry.occurrences()
     let frame = cache?.frame(geometry, effect, copies, asynchronous)
       ?? GeometryCache.Frame(geometry, effect, copies)
@@ -59,7 +84,15 @@ extension TesseraComposition {
       guard bounds.insetBy(dx: -radius, dy: -radius).contains(center),
             includesCenter?(center) != false else { continue }
 
-      source.draw(symbol, in: context, at: center, adjustment: adjustment)
+      let transition = protected
+        .flatMap { drawing.transition(
+          occurrence,
+          origin: frame.geometry.origin,
+          boundary: $0,
+          styles: variants,
+          pitch: pitch,
+        ) }
+      source.draw(symbol, in: context, at: center, adjustment: adjustment, drawing: transition)
     }
   }
 
@@ -133,6 +166,7 @@ extension TesseraComposition {
   }
 
   fileprivate struct Geometry: Equatable, Sendable {
+    let origin: CGPoint
     let period: CGSize
     let size: CGSize
     let displacement: CGFloat
@@ -257,6 +291,7 @@ extension TesseraComposition {
       in context: GraphicsContext,
       at center: CGPoint,
       adjustment: TesseraOccurrence.Adjustment,
+      drawing: TesseraTile.Drawing? = nil,
     ) {
       var layer = context
       layer.opacity *= max(0, min(1, opacity)) * adjustment.opacity
@@ -264,7 +299,13 @@ extension TesseraComposition {
       layer.rotate(by: rotation + adjustment.rotation)
       layer.scaleBy(x: scaleX * adjustment.scale, y: scaleY * adjustment.scale)
       if let tint { layer.applyPlacementTint(tint) }
-      layer.draw(symbol, at: .zero, anchor: .center)
+      if let drawing {
+        layer.translateBy(x: -symbol.size.width / 2, y: -symbol.size.height / 2)
+        layer.scaleBy(x: symbol.size.width / 100, y: symbol.size.height / 100)
+        drawing(&layer)
+      } else {
+        layer.draw(symbol, at: .zero, anchor: .center)
+      }
     }
   }
 }

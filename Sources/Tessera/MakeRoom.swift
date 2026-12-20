@@ -113,6 +113,7 @@ extension TesseraComposition.Effect {
   struct RoomKey: Equatable, Sendable {
     let fields: [RoomField]
     let upright: Set<UUID>
+    var excluded: Set<UUID> = []
   }
 }
 
