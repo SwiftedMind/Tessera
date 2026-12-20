@@ -42,6 +42,34 @@ public struct TesseraRenderer: Sendable {
     ) { _ in }
   }
 
+  /// Re-plans additional layers against the edited base placements in `snapshot` so `.avoidPreviousLayers` layers
+  /// respond to manual moves, copies, substitutions, and transforms applied after initial planning.
+  public func rebuildAdditionalLayers(
+    in snapshot: TesseraSnapshot,
+    mode: Mode,
+    seed: Seed = .automatic,
+    region: Region = .rectangle,
+    regionRendering: RegionRendering = .clipped,
+    pinnedSymbols: [PinnedSymbol] = [],
+  ) async throws -> TesseraSnapshot {
+    guard pattern.additionalLayers.isEmpty == false else { return snapshot }
+
+    let resolvedSize = try resolveSize(for: mode)
+    let resolvedSeed = resolveSeed(seed)
+    let planner = MosaicPlacementPlanner(
+      inputs: .init(
+        pattern: pattern,
+        mode: mode,
+        resolvedSize: resolvedSize,
+        resolvedSeed: resolvedSeed,
+        region: region,
+        regionRendering: regionRendering,
+        pinnedSymbols: pinnedSymbols,
+      ),
+    )
+    return try await planner.rebuildAdditionalLayers(in: snapshot)
+  }
+
   /// Computes a reusable snapshot while emitting progress events.
   public func makeSnapshotEvents(
     mode: Mode,
