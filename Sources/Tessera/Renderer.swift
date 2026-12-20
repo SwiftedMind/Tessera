@@ -329,7 +329,11 @@ actor SnapshotComputationActor {
     activeComputationTask = computationTask
 
     do {
-      let snapshot = try await computationTask.value
+      let snapshot = try await withTaskCancellationHandler {
+        try await computationTask.value
+      } onCancel: {
+        computationTask.cancel()
+      }
       guard computationID == activeComputationID else {
         throw CancellationError()
       }

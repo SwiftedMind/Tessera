@@ -49,13 +49,15 @@ struct MosaicPlacementPlanner {
       onEvent: onEvent,
     )
 
+    try Task.checkCancellation()
     onEvent(.placingBaseSymbols)
     let basePlacement = placeBaseLayer(
       edgeBehavior: edgeBehavior,
       resolvedRegion: resolvedRegion,
       baseAllowedMask: maskPreparation.baseAllowedMask,
     )
-    let additionalLayers = placeAdditionalLayers(
+    try Task.checkCancellation()
+    let additionalLayers = try placeAdditionalLayers(
       edgeBehavior: edgeBehavior,
       resolvedRegion: resolvedRegion,
       baseAllowedMask: maskPreparation.baseAllowedMask,
@@ -660,7 +662,7 @@ private extension MosaicPlacementPlanner {
     resolvedRegion: TesseraResolvedPolygonRegion?,
     baseAllowedMask: (any PlacementMask)?,
     basePlacedDescriptors: [ShapePlacementEngine.PlacedSymbolDescriptor],
-  ) -> [SnapshotPatternLayer] {
+  ) throws -> [SnapshotPatternLayer] {
     guard inputs.pattern.additionalLayers.isEmpty == false else { return [] }
 
     let basePinned = makePinnedSymbolDescriptors(
@@ -672,7 +674,7 @@ private extension MosaicPlacementPlanner {
     var accumulatedObstacles: [ShapePlacementEngine.PinnedSymbolDescriptor] = basePlacedDescriptors.map { descriptor in
       ShapePlacementEngine.PinnedSymbolDescriptor(
         id: descriptor.renderSymbolId,
-        position: descriptor.position,
+        position: offsetPosition(descriptor.position, by: inputs.pattern.offset, edgeBehavior: edgeBehavior),
         rotationRadians: descriptor.rotationRadians,
         scale: descriptor.scale,
         collisionShape: descriptor.collisionShape,
@@ -682,9 +684,10 @@ private extension MosaicPlacementPlanner {
     var resolvedLayers: [SnapshotPatternLayer] = []
     resolvedLayers.reserveCapacity(inputs.pattern.additionalLayers.count)
 
-    for (index, layer) in inputs.pattern.additionalLayers.enumerated() {
-      let layerSeed = derivedLayerSeed(baseSeed: inputs.resolvedSeed, index: index)
-      let seededPlacement = apply(seed: layerSeed, to: layer.placement)
+    for layer in inputs.pattern.additionalLayers {
+      try Task.checkCancellation()
+      let fallbackSeed = derivedLayerSeed(baseSeed: inputs.resolvedSeed, layerID: layer.id)
+      let seededPlacement = applyFallbackSeed(fallbackSeed, to: layer.placement)
       let resolved = TesseraPlacementResolver.resolve(
         symbols: layer.symbols,
         placement: seededPlacement,
@@ -717,7 +720,7 @@ private extension MosaicPlacementPlanner {
       accumulatedObstacles.append(contentsOf: placed.map { descriptor in
         ShapePlacementEngine.PinnedSymbolDescriptor(
           id: descriptor.renderSymbolId,
-          position: descriptor.position,
+          position: offsetPosition(descriptor.position, by: layer.offset, edgeBehavior: edgeBehavior),
           rotationRadians: descriptor.rotationRadians,
           scale: descriptor.scale,
           collisionShape: descriptor.collisionShape,
@@ -746,11 +749,29 @@ private extension MosaicPlacementPlanner {
     return resolvedLayers
   }
 
-  func derivedLayerSeed(baseSeed: UInt64, index: Int) -> UInt64 {
-    var seed = baseSeed ^ 0x94D0_49BB_1331_11EB
-    seed ^= UInt64(truncatingIfNeeded: index + 1) &* 0xBF58_476D_1CE4_E5B9
-    seed ^= seed >> 31
-    return seed
+  func derivedLayerSeed(baseSeed: UInt64, layerID: UUID) -> UInt64 {
+    var hasher = DeterministicHasher()
+    hasher.combine(baseSeed)
+    hasher.combine(layerID)
+    let hashed = hasher.finalize()
+    return hashed == 0 ? 0x94D0_49BB_1331_11EB : hashed
+  }
+
+  func offsetPosition(_ position: CGPoint, by offset: CGSize, edgeBehavior: TesseraEdgeBehavior) -> CGPoint {
+    guard offset != .zero else { return position }
+
+    let x = position.x + offset.width
+    let y = position.y + offset.height
+    switch edgeBehavior {
+    case .seamlessWrapping:
+      let w = max(1, inputs.resolvedSize.width)
+      let h = max(1, inputs.resolvedSize.height)
+      let wx = x.truncatingRemainder(dividingBy: w)
+      let wy = y.truncatingRemainder(dividingBy: h)
+      return CGPoint(x: wx < 0 ? wx + w : wx, y: wy < 0 ? wy + h : wy)
+    case .finite:
+      return CGPoint(x: x, y: y)
+    }
   }
 
   /// Builds fingerprint input data for the current computation request.
@@ -868,6 +889,21 @@ private extension MosaicPlacementPlanner {
       return .grid(options)
     case var .lattice(options):
       options.seed = seed
+      return .lattice(options)
+    }
+  }
+
+  /// Preserves explicit non-zero layer seeds while filling unset seeds from stable layer identity.
+  func applyFallbackSeed(_ seed: UInt64, to placement: TesseraPlacement) -> TesseraPlacement {
+    switch placement {
+    case var .organic(options):
+      if options.seed == 0 { options.seed = seed }
+      return .organic(options)
+    case var .grid(options):
+      if options.seed == 0 { options.seed = seed }
+      return .grid(options)
+    case var .lattice(options):
+      if options.seed == 0 { options.seed = seed }
       return .lattice(options)
     }
   }
