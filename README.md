@@ -854,7 +854,7 @@ pattern.offset = CGSize(width: 40, height: 0)
 There is also a companion app called Tessera if you prefer designing patterns in a dedicated UI instead of code.
 It supports design, preview, and export workflows on iPad and macOS.
 
-- Website: [tesserapatterns.com](https://tesserapatterns.com)
+- Website: [Tessera Designer](https://swiftedmind.com/tessera/)
 - App Store: [Tessera - Seamless Patterns](https://apps.apple.com/us/app/tessera-seamless-patterns/id6756501042)
 
 If that workflow fits your project better, you can use the app and keep the package for code-based integrations.
