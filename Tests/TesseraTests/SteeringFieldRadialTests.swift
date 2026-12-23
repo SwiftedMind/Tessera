@@ -22,7 +22,7 @@ import Testing
   case let .linear(from, to):
     #expect(abs(from.x - 0) < 0.000_001)
     #expect(abs(to.x - 1) < 0.000_001)
-  case .radial, .wave, .checker, .seamlessNoise:
+  default:
     Issue.record("Expected linear shape")
   }
 
@@ -31,7 +31,7 @@ import Testing
     #expect(abs(center.x - 0.5) < 0.000_001)
     #expect(abs(center.y - 0.5) < 0.000_001)
     #expect(radius == .shortestSideFraction(0.5))
-  case .linear, .wave, .checker, .seamlessNoise:
+  default:
     Issue.record("Expected radial shape")
   }
 }
@@ -54,7 +54,7 @@ import Testing
     #expect(center.x == 0)
     #expect(center.y == 0)
     #expect(radius == .autoFarthestCorner)
-  case .linear, .wave, .checker, .seamlessNoise:
+  default:
     Issue.record("Expected radial shape")
   }
 

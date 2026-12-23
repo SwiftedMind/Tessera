@@ -37,7 +37,22 @@ public extension TesseraSnapshot {
 
   /// Indexed by a base hit's placementIndex. Never reuse indices across snapshots.
   var originalBasePlacements: [BasePlacement] {
-    let source = renderModel.originalBaseDrawing ?? renderModel.baseDrawing
+    originalPlacements(inLayer: nil)
+  }
+
+  /// Returns editable placement metadata for the base layer (`layerID == nil`) or any additional pattern layer.
+  func originalPlacements(inLayer layerID: UUID?) -> [BasePlacement] {
+    let source: SnapshotLayerDrawing
+    let displayed: SnapshotLayerDrawing
+    if let layerID {
+      guard let layer = renderModel.additionalLayers.first(where: { $0.id == layerID }) else { return [] }
+
+      source = layer.drawing
+      displayed = layer.drawing
+    } else {
+      source = renderModel.originalBaseDrawing ?? renderModel.baseDrawing
+      displayed = renderModel.baseDrawing
+    }
     let geometry = source.sourceSymbols.renderableLeafLookupByID.mapValues { symbol in
       let shape = symbol.collisionShape
       return (radius: shape.boundingRadius(), area: shape.footprintArea)
@@ -47,18 +62,103 @@ public extension TesseraSnapshot {
       let shape = geometry[placement.renderSymbolId]
       let radius = (shape?.radius ?? 0) * scale
       let area = (shape?.area ?? 0) * placement.scale * placement.scale * abs(placement.scaleX * placement.scaleY)
+      let dispPos = displayed.placements.indices.contains(index) ? displayed.placements[index].position : placement
+        .position
       return BasePlacement(symbolID: placement.renderSymbolId,
-                           originalSymbolID: renderModel.baseStructure
+                           originalSymbolID: layerID == nil ? (renderModel.baseStructure
                              .flatMap {
                                $0.generated.placements.indices.contains(index) ? $0.generated.placements[index]
                                  .renderSymbolId : nil
-                             } ?? placement.renderSymbolId,
-                           copyID: renderModel.baseStructure?.copies[index], placedSymbolID: placement.symbolId,
+                             } ?? placement.renderSymbolId) : placement.renderSymbolId,
+                           copyID: layerID == nil ? renderModel.baseStructure?.copies[index] : nil,
+                           placedSymbolID: placement.symbolId,
                            center: placement.position,
-                           displayedCenter: renderModel.baseDrawing.placements[index].position, radius: radius,
+                           displayedCenter: dispPos, radius: radius,
                            angle: placement.rotationRadians, scale: placement.scale, area: area,
                            isEditable: placement.clipRect == nil && placement.opacity > 0 && radius > 0)
     }
+  }
+
+  /// Edits placements in any layer (`layerID == nil` edits the base layer).
+  func editingPlacements(_ edits: [Int: PlacementEdit], inLayer layerID: UUID?) -> Self {
+    guard let layerID else { return editingBasePlacements(edits) }
+    guard let layerIndex = renderModel.additionalLayers.firstIndex(where: { $0.id == layerID }) else { return self }
+
+    var copy = self
+    var drawing = copy.renderModel.additionalLayers[layerIndex].drawing
+    for (index, edit) in edits where drawing.placements.indices.contains(index) {
+      guard edit.center.x.isFinite, edit.center.y.isFinite, edit.rotation.radians.isFinite,
+            drawing.placements[index].clipRect == nil else { continue }
+
+      drawing.placements[index].position = wrapsPlacements
+        ? ShapePlacementWrapping.wrappedPosition(edit.center, in: size) : edit.center
+      drawing.placements[index].rotationRadians += edit.rotation.radians
+      if edit.scale.isFinite, edit.scale > 0 { drawing.placements[index].scale *= edit.scale }
+      drawing.placements[index].tint = edit.tint
+    }
+    if !edits.isEmpty {
+      for i in drawing.entries.indices {
+        guard case let .generated(_, index) = drawing.entries[i], edits[index] != nil else { continue }
+
+        drawing.entries[i] = .generated(drawing.placements[index], placementSequence: index)
+      }
+    }
+    let old = copy.renderModel.additionalLayers[layerIndex]
+    copy.renderModel.additionalLayers[layerIndex] = SnapshotPatternLayer(
+      id: old.id,
+      drawing: drawing,
+      offset: old.offset,
+      opacity: old.opacity,
+      zIndex: old.zIndex,
+      blendMode: old.blendMode,
+      clipMaskPath: old.clipMaskPath,
+    )
+    return copy
+  }
+
+  /// Instantly recolors all `VectorGraphic`-backed symbols across all layers without re-running placement.
+  func recoloring(palette: [VectorGraphic.InkRole: VectorGraphic.RGBA]) -> Self {
+    guard !palette.isEmpty else { return self }
+
+    func recolorSymbols(_ symbols: [Symbol]) -> [Symbol] {
+      symbols.map { symbol in
+        var updated = symbol
+        if let graphic = symbol.staticVectorGraphic {
+          updated.staticVectorGraphic = graphic.recolored(using: palette)
+        }
+        if let builder = symbol.vectorBuilder {
+          updated.vectorBuilder = { ctx in builder(ctx).recolored(using: palette) }
+        }
+        if !symbol.choices.isEmpty {
+          updated.choices = recolorSymbols(symbol.choices)
+        }
+        return updated
+      }
+    }
+    func recolorDrawing(_ drawing: SnapshotLayerDrawing) -> SnapshotLayerDrawing {
+      SnapshotLayerDrawing(
+        symbols: recolorSymbols(drawing.sourceSymbols),
+        placements: drawing.placements,
+        pins: drawing.pinnedSymbols,
+      )
+    }
+    var copy = self
+    copy.renderModel.baseDrawing = recolorDrawing(copy.renderModel.baseDrawing)
+    if let orig = copy.renderModel.originalBaseDrawing {
+      copy.renderModel.originalBaseDrawing = recolorDrawing(orig)
+    }
+    copy.renderModel.additionalLayers = copy.renderModel.additionalLayers.map { layer in
+      SnapshotPatternLayer(
+        id: layer.id,
+        drawing: recolorDrawing(layer.drawing),
+        offset: layer.offset,
+        opacity: layer.opacity,
+        zIndex: layer.zIndex,
+        blendMode: layer.blendMode,
+        clipMaskPath: layer.clipMaskPath,
+      )
+    }
+    return copy
   }
 
   /// Discard transforms, substitutions and copies before replaying a document.

@@ -120,14 +120,25 @@ public struct TesseraRenderer: Sendable {
 
 @MainActor
 public extension TesseraRenderer {
-  /// Exports the same finite artwork shown by `TesseraCompositionView`.
-  /// The logical frame is fixed. Use render scale to choose the PNG resolution.
+  /// Exports the same finite artwork shown by `TesseraCompositionView` as a PNG.
   @discardableResult
   func exportPNG(composition: TesseraComposition, options: ExportOptions) throws -> URL {
     try validate(snapshot: composition.snapshot)
     return try renderPNG(
       content: TesseraCompositionView(composition),
       pageSize: composition.size,
+      options: options,
+    )
+  }
+
+  /// Exports the same finite artwork shown by `TesseraCompositionView` as a vector-friendly PDF.
+  @discardableResult
+  func exportPDF(composition: TesseraComposition, options: ExportOptions) throws -> URL {
+    try validate(snapshot: composition.snapshot)
+    return try renderPDF(
+      content: TesseraCompositionView(composition),
+      pageSize: options.pageSize ?? composition.size,
+      sourceSize: composition.size,
       options: options,
     )
   }
@@ -237,12 +248,30 @@ private extension TesseraRenderer {
     snapshot: TesseraSnapshot,
     options: ExportOptions,
   ) throws -> URL {
+    let pageSize = options.pageSize ?? snapshot.size
+    return try renderPDF(
+      content: TesseraSnapshotView(
+        snapshot: snapshot,
+        debugOverlay: options.render.showsCollisionOverlay ? .collisionShapes : .none,
+      ),
+      pageSize: pageSize,
+      sourceSize: snapshot.size,
+      options: options,
+    )
+  }
+
+  @MainActor
+  func renderPDF(
+    content: some View,
+    pageSize: CGSize,
+    sourceSize: CGSize,
+    options: ExportOptions,
+  ) throws -> URL {
     let destinationURL = resolvedOutputURL(
       directory: options.directory,
       fileName: options.fileName,
       fileExtension: "pdf",
     )
-    let pageSize = options.pageSize ?? snapshot.size
     var mediaBox = CGRect(origin: .zero, size: pageSize)
 
     guard
@@ -253,20 +282,17 @@ private extension TesseraRenderer {
     }
 
     let rendererContent = makeRendererContent(
-      artwork: TesseraSnapshotView(
-        snapshot: snapshot,
-        debugOverlay: options.render.showsCollisionOverlay ? .collisionShapes : .none,
-      ),
+      artwork: content,
       options: options,
       pageSize: pageSize,
     )
     let renderer = ImageRenderer(content: rendererContent)
     renderer.proposedSize = ProposedViewSize(pageSize)
-    renderer.scale = options.render.resolvedScale(contentSize: snapshot.size)
+    renderer.scale = options.render.resolvedScale(contentSize: sourceSize)
     renderer.isOpaque = options.render.isOpaque
     renderer.colorMode = options.render.colorMode
 
-    let rasterizationScale = options.render.resolvedScale(contentSize: snapshot.size)
+    let rasterizationScale = options.render.resolvedScale(contentSize: sourceSize)
     renderer.render(rasterizationScale: rasterizationScale) { _, render in
       context.beginPDFPage(nil)
       render(context)

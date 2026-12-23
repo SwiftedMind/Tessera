@@ -16,8 +16,9 @@ extension TesseraComposition {
     let period = CGSize(width: snapshot.size.width * scale, height: snapshot.size.height * scale)
     let bounds = CGRect(origin: .zero, size: size)
     let symbols = entries.map(resolve)
+    let leavesByID = snapshot.renderModel.baseDrawing.symbols.reduce(into: [UUID: Symbol]()) { $0[$1.id] = $1 }
     let sources = entries.indices.map { index in
-      symbols[index].map { Source(entries[index], size: $0.size, composition: self) }
+      symbols[index].map { Source(entries[index], size: $0.size, composition: self, leavesByID: leavesByID) }
     }
     let drawing = snapshot.renderModel.baseDrawing
     var stationary = boundary == nil ? [] : drawing.stationary
@@ -225,6 +226,8 @@ extension TesseraComposition {
               size: source.size,
               rotation: source.rotation,
               isPinned: source.isPinned,
+              layerID: nil,
+              footprint: source.footprint,
               alignedCoverage: coverage,
             ))
           }
@@ -254,15 +257,24 @@ extension TesseraComposition {
     let scaleY: CGFloat
     let size: CGSize
     let tint: Color.Resolved?
+    let blendMode: TesseraBlendMode
+    let footprint: MotifFootprint?
     let radius: CGFloat
 
-    init(_ entry: SnapshotRenderEntry, size symbolSize: CGSize, composition: TesseraComposition) {
+    init(
+      _ entry: SnapshotRenderEntry,
+      size symbolSize: CGSize,
+      composition: TesseraComposition,
+      leavesByID: [UUID: Symbol],
+    ) {
       switch entry {
       case let .generated(placement, _):
         let offset = composition.snapshot.renderModel.baseOffset
         position = CGPoint(x: placement.position.x + offset.width, y: placement.position.y + offset.height)
         id = placement.renderSymbolId
         tint = placement.tint
+        blendMode = placement.blendMode
+        footprint = leavesByID[placement.renderSymbolId]?.footprint
         isPinned = false
         opacity = placement.opacity
         rotation = .radians(placement.rotationRadians)
@@ -272,6 +284,8 @@ extension TesseraComposition {
         position = pin.resolvedPosition(in: composition.snapshot.size)
         id = pin.id
         tint = nil
+        blendMode = .normal
+        footprint = nil
         isPinned = true
         opacity = 1
         rotation = pin.rotation
@@ -294,6 +308,7 @@ extension TesseraComposition {
       drawing: TesseraTile.Drawing? = nil,
     ) {
       var layer = context
+      if blendMode != .normal { layer.blendMode = blendMode.graphicsBlendMode }
       layer.opacity *= max(0, min(1, opacity)) * adjustment.opacity
       layer.translateBy(x: center.x, y: center.y)
       layer.rotate(by: rotation + adjustment.rotation)

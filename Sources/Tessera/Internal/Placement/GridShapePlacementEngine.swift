@@ -659,7 +659,21 @@ enum GridShapePlacementEngine {
       for: selectedRenderSymbol.id,
     ) ?? 0
     let rotationOffsetRadians = rotationOffsetDegrees * Double.pi / 180
-    let rotationRadians = baseRotationRadians * rotationMultiplier + rotationOffsetRadians
+    var rotationRadians = baseRotationRadians * rotationMultiplier + rotationOffsetRadians
+    if let align = steering.alignToFlow,
+       let flowEval = rotationOffsetDegreesEvaluator ?? scaleMultiplierEvaluator ?? rotationMultiplierEvaluator {
+      let flowAngle = flowEval.gradientAngle(at: position) + align.offset.radians
+      rotationRadians = rotationRadians * (1 - align.strength) + flowAngle * align.strength
+    }
+    let opacity = max(
+      0,
+      min(
+        1,
+        steering.opacityMultiplier.map {
+          ShapePlacementSteering.value(for: $0, position: position, canvasSize: canvasSize, defaultValue: 1)
+        } ?? 1,
+      ),
+    )
 
     let candidateCollisionShape = selectedRenderSymbol.collisionShape
     let candidateTransform = CollisionTransform(
@@ -760,6 +774,7 @@ enum GridShapePlacementEngine {
       position: position,
       rotationRadians: rotationRadians,
       scale: CGFloat(scale),
+      opacity: opacity,
       clipRect: clipRect,
       collisionShape: candidateCollisionShape,
     )
@@ -779,10 +794,7 @@ enum GridShapePlacementEngine {
         sourceSubgridIndex: sourceSubgridIndex,
         acceptedSubgridIndex: acceptedSubgrids.count,
         knownSymbolIDs: knownSymbolIDs,
-      ) else {
-        continue
-      }
-      guard acceptedSubgrids.contains(where: { subgridAreasOverlap($0, candidateArea) }) == false else {
+      ), acceptedSubgrids.contains(where: { subgridAreasOverlap($0, candidateArea) }) == false else {
         continue
       }
 
@@ -830,7 +842,7 @@ enum GridShapePlacementEngine {
 
       if grid.sizingSource == .count,
          origin.row + span.rows > grid.rowRange.upperBound || origin.column + span.columns > grid.columnRange
-         .upperBound {
+           .upperBound {
         reportIgnoredSubgrid("subgrid exceeds resolved grid bounds")
         continue
       }
@@ -977,10 +989,7 @@ enum GridShapePlacementEngine {
   ) -> ResolvedSubgridArea? {
     let origin = subgrid.origin
     let span = subgrid.span
-    guard span.rows > 0, span.columns > 0 else {
-      return nil
-    }
-    guard subgrid.symbolIDs.isEmpty == false else {
+    guard span.rows > 0, span.columns > 0, subgrid.symbolIDs.isEmpty == false else {
       return nil
     }
 

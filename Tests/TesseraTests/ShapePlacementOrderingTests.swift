@@ -5,9 +5,9 @@ import SwiftUI
 @testable import Tessera
 import Testing
 
-@Test func placementOrderingSortsLowerZIndexBehindHigherZIndex() {
-  let backID = UUID(uuidString: "00000000-0000-0000-0000-0000000000D1")!
-  let frontID = UUID(uuidString: "00000000-0000-0000-0000-0000000000D2")!
+@Test func `placement ordering sorts lower Z index behind higher Z index`() throws {
+  let backID = try #require(UUID(uuidString: "00000000-0000-0000-0000-0000000000D1"))
+  let frontID = try #require(UUID(uuidString: "00000000-0000-0000-0000-0000000000D2"))
   let placements = [
     makePlacedDescriptor(symbolID: frontID, zIndex: 10, sourceOrder: 1),
     makePlacedDescriptor(symbolID: backID, zIndex: 0, sourceOrder: 0),
@@ -20,9 +20,9 @@ import Testing
   #expect(orderedIDs == [backID, frontID])
 }
 
-@Test func placementOrderingUsesSourceOrderWhenZIndexMatches() {
-  let firstID = UUID(uuidString: "00000000-0000-0000-0000-0000000000D3")!
-  let secondID = UUID(uuidString: "00000000-0000-0000-0000-0000000000D4")!
+@Test func `placement ordering uses source order when Z index matches`() throws {
+  let firstID = try #require(UUID(uuidString: "00000000-0000-0000-0000-0000000000D3"))
+  let secondID = try #require(UUID(uuidString: "00000000-0000-0000-0000-0000000000D4"))
   let placements = [
     makePlacedDescriptor(symbolID: secondID, zIndex: 2, sourceOrder: 1),
     makePlacedDescriptor(symbolID: firstID, zIndex: 2, sourceOrder: 0),
@@ -35,8 +35,8 @@ import Testing
   #expect(orderedIDs == [firstID, secondID])
 }
 
-@Test func placementOrderingUsesPlacementSequenceWhenZIndexAndSourceOrderMatch() {
-  let repeatedSymbolID = UUID(uuidString: "00000000-0000-0000-0000-0000000000D5")!
+@Test func `placement ordering uses placement sequence when Z index and source order match`() throws {
+  let repeatedSymbolID = try #require(UUID(uuidString: "00000000-0000-0000-0000-0000000000D5"))
   let firstPlacement = makePlacedDescriptor(
     symbolID: repeatedSymbolID,
     zIndex: 3,
@@ -57,10 +57,10 @@ import Testing
   #expect(orderedPositions == [CGPoint(x: 10, y: 10), CGPoint(x: 20, y: 20)])
 }
 
-@Test func placementOrderingTreatsNonFiniteZIndexAsZero() {
-  let nanID = UUID(uuidString: "00000000-0000-0000-0000-0000000000DD")!
-  let positiveID = UUID(uuidString: "00000000-0000-0000-0000-0000000000DE")!
-  let negativeID = UUID(uuidString: "00000000-0000-0000-0000-0000000000DF")!
+@Test func `placement ordering treats non finite Z index as zero`() throws {
+  let nanID = try #require(UUID(uuidString: "00000000-0000-0000-0000-0000000000DD"))
+  let positiveID = try #require(UUID(uuidString: "00000000-0000-0000-0000-0000000000DE"))
+  let negativeID = try #require(UUID(uuidString: "00000000-0000-0000-0000-0000000000DF"))
   let placements = [
     makePlacedDescriptor(symbolID: positiveID, zIndex: 2, sourceOrder: 2),
     makePlacedDescriptor(symbolID: nanID, zIndex: .nan, sourceOrder: 0),
@@ -74,14 +74,14 @@ import Testing
   #expect(orderedIDs == [nanID, negativeID, positiveID])
 }
 
-@Test func choiceSymbolDescriptorsInheritParentRenderOrder() throws {
-  let child = TesseraSymbol(
-    id: UUID(uuidString: "00000000-0000-0000-0000-0000000000D6")!,
+@Test func `choice symbol descriptors inherit parent render order`() throws {
+  let child = try TesseraSymbol(
+    id: #require(UUID(uuidString: "00000000-0000-0000-0000-0000000000D6")),
     zIndex: 99,
     collisionShape: .circle(center: .zero, radius: 1),
   ) { Circle() }
-  let choiceSymbol = TesseraSymbol(
-    id: UUID(uuidString: "00000000-0000-0000-0000-0000000000D7")!,
+  let choiceSymbol = try TesseraSymbol(
+    id: #require(UUID(uuidString: "00000000-0000-0000-0000-0000000000D7")),
     zIndex: 4,
     choiceStrategy: .sequence,
     choices: [child],
@@ -100,35 +100,33 @@ import Testing
   #expect(childDescriptor.sourceOrder == 0)
 }
 
-@Test @MainActor func synchronousPlacementsEmitNormalizedDrawOrder() {
-  let backID = UUID(uuidString: "00000000-0000-0000-0000-0000000000D8")!
-  let frontID = UUID(uuidString: "00000000-0000-0000-0000-0000000000D9")!
-  let configuration = TesseraConfiguration(
-    symbols: [
-      TesseraSymbol(
-        id: frontID,
-        zIndex: 10,
-        allowedRotationRange: .zero...(.zero),
-        scaleRange: 1.0...1.0,
-        collisionShape: .circle(center: .zero, radius: 1),
-      ) { Circle() },
-      TesseraSymbol(
-        id: backID,
-        zIndex: 0,
-        allowedRotationRange: .zero...(.zero),
-        scaleRange: 1.0...1.0,
-        collisionShape: .circle(center: .zero, radius: 1),
-      ) { Circle() },
-    ],
-    placement: .grid(
-      PlacementModel.Grid(
-        sizing: .count(columns: 2, rows: 1),
-      ),
+@Test @MainActor func `synchronous placements emit normalized draw order`() throws {
+  let backID = try #require(UUID(uuidString: "00000000-0000-0000-0000-0000000000D8"))
+  let frontID = try #require(UUID(uuidString: "00000000-0000-0000-0000-0000000000D9"))
+  let symbols = [
+    TesseraSymbol(
+      id: frontID,
+      zIndex: 10,
+      allowedRotationRange: .zero...(.zero),
+      scaleRange: 1.0...1.0,
+      collisionShape: .circle(center: .zero, radius: 1),
+    ) { Circle() },
+    TesseraSymbol(
+      id: backID,
+      zIndex: 0,
+      allowedRotationRange: .zero...(.zero),
+      scaleRange: 1.0...1.0,
+      collisionShape: .circle(center: .zero, radius: 1),
+    ) { Circle() },
+  ]
+  let placement = PlacementModel.grid(
+    PlacementModel.Grid(
+      sizing: .count(columns: 2, rows: 1),
     ),
   )
   let symbolDescriptors = ShapePlacementEngine.makeSymbolDescriptors(
-    from: configuration.symbols,
-    placement: configuration.placement,
+    from: symbols,
+    placement: placement,
   )
   var randomGenerator = SeededGenerator(seed: 1)
 
@@ -137,7 +135,7 @@ import Testing
       in: CGSize(width: 120, height: 60),
       symbolDescriptors: symbolDescriptors,
       edgeBehavior: .finite,
-      placement: configuration.placement,
+      placement: placement,
       randomGenerator: &randomGenerator,
     )
     .map(\.symbolId)
@@ -145,8 +143,8 @@ import Testing
   #expect(orderedIDs == [backID, frontID])
 }
 
-@Test func renderOrderMetadataUsesFirstDuplicateSymbolID() {
-  let sharedID = UUID(uuidString: "00000000-0000-0000-0000-0000000000E0")!
+@Test func `render order metadata uses first duplicate symbol ID`() throws {
+  let sharedID = try #require(UUID(uuidString: "00000000-0000-0000-0000-0000000000E0"))
   let first = TesseraSymbol(
     id: sharedID,
     zIndex: 4,

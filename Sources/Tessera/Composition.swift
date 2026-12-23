@@ -26,6 +26,10 @@ public struct TesseraOccurrence: Identifiable, Sendable {
   public let rotation: Angle
   /// Pinned symbols participate in spacing but ignore adjustments.
   public let isPinned: Bool
+  /// Optional layer identifier (`nil` for the base layer) enabling multi-layer lifting & editing.
+  public let layerID: UUID?
+  /// Optional directional convex-hull footprint for tight SDF Make Room clearance.
+  public let footprint: MotifFootprint?
   /// Fraction of a complete repeat occupied by axis-aligned symbol bounds, including overlaps.
   let alignedCoverage: CGFloat
 
@@ -115,10 +119,7 @@ public struct TesseraComposition: Sendable {
     includePatternLayers: Bool = false,
   ) throws {
     let model = snapshot.renderModel
-    guard case .rectangle = model.region,
-          includePatternLayers || model.additionalLayers.isEmpty, model.mosaics.isEmpty,
-          !model.additionalLayers.contains(where: \.drawing.hasClippedPlacements),
-          !model.baseDrawing.hasClippedPlacements else {
+    guard includePatternLayers || model.additionalLayers.isEmpty else {
       throw Error.unsupportedSnapshot
     }
 
@@ -167,6 +168,7 @@ public struct TesseraCompositionView: View {
     let borderLayer = composition.boundary?.outline != nil && !composition.drawsBorder ?
       model.additionalLayers.first(where: { $0.drawing.border != nil })?.id : nil
     CompositionLayer(composition: composition, rendersAsynchronously: rendersAsynchronously)
+      .blendMode(model.baseBlendMode.swiftUIBlendMode)
       .overlay {
         if composition.includesPatternLayers {
           ZStack {
@@ -175,8 +177,23 @@ public struct TesseraCompositionView: View {
                 composition: composition
                   .layer(layer.drawing, offset: layer.offset, drawsBorder: layer.id == borderLayer),
                 rendersAsynchronously: rendersAsynchronously,
+                clipMaskPath: layer.clipMaskPath,
               )
-              .opacity(layer.opacity).zIndex(layer.zIndex)
+              .opacity(layer.opacity)
+              .blendMode(layer.blendMode.swiftUIBlendMode)
+              .zIndex(layer.zIndex)
+            }
+          }
+        }
+      }
+      .overlay {
+        if !model.mosaics.isEmpty {
+          ZStack {
+            ForEach(model.mosaics) { mosaic in
+              CompositionLayer(
+                composition: composition.layer(mosaic.drawing, offset: mosaic.offset),
+                rendersAsynchronously: rendersAsynchronously,
+              )
             }
           }
         }
@@ -221,6 +238,7 @@ private struct CompositionLayer: View {
   @State private var geometry = TesseraComposition.GeometryCache()
   let composition: TesseraComposition
   let rendersAsynchronously: Bool
+  var clipMaskPath: CGPath?
 
   var body: some View {
     let model = composition.snapshot.renderModel
@@ -229,7 +247,7 @@ private struct CompositionLayer: View {
       size: composition.size,
       edgeBehavior: .finite,
       offset: model.baseOffset,
-      clipPath: nil,
+      clipPath: clipMaskPath.map { Path($0) },
       rendersAsynchronously: rendersAsynchronously,
       showsCollisionShapes: false,
       highlightedSymbolIDs: [],

@@ -25,6 +25,18 @@ public enum LatticeGeometry: Hashable, Sendable {
   case basketweave
   /// Repeated groups or continuous paths. Amount controls spread or displacement in 0...1.
   case rhythm(LatticeRhythm, amount: Double = 0.5)
+  /// Cairo pentagonal interlocking dual tiling (4 pentagons per cell with orthogonal orientations).
+  case cairoPentagonal
+  /// Archimedean trihexagonal Kagome tiling (3.6.3.6 — hexagons interleaved with upright/inverted triangles).
+  case kagome
+  /// Archimedean truncated-square tiling (4.8.8 — large octagons paired with rotated accent squares).
+  case truncatedSquare
+  /// Archimedean snub-square tiling (3.3.4.3.4 — tilted squares surrounded by equilateral triangles).
+  case snubSquare
+  /// Toroidal centroidal Voronoi tessellation with Lloyd relaxation (seamless across all 4 tile edges).
+  case voronoi(cellCount: Int = 12, relaxationIterations: Int = 3, seed: UInt64 = 0)
+  /// Seamless irregular Mondrian / Tatami binary-space-partitioned rectangles.
+  case bsp(minCellFraction: Double = 0.16, splitProbability: Double = 0.72, seed: UInt64 = 0)
   /// Custom 2D Bravais lattice defined by two basis vectors in cell-size units.
   ///
   /// For example, `(dx: 1, dy: 0)` and `(dx: 0.5, dy: 1)` reproduces a half-shifted brick lattice.
@@ -36,8 +48,18 @@ public enum LatticeGeometry: Hashable, Sendable {
     case let .rhythm(rhythm, _): rhythm.sitesPerCell
     case .square, .brick, .halfDrop, .custom:
       1
-    case .diamond, .hexagonal, .triangular, .herringbone, .basketweave:
+    case .diamond, .hexagonal, .triangular, .herringbone, .basketweave, .truncatedSquare:
       2
+    case .kagome:
+      3
+    case .cairoPentagonal:
+      4
+    case .snubSquare:
+      6
+    case let .voronoi(cellCount, _, _):
+      max(1, cellCount)
+    case .bsp:
+      8
     }
   }
 
@@ -46,10 +68,11 @@ public enum LatticeGeometry: Hashable, Sendable {
   /// For `.hexagonal`, a `√3 : 1` cell places sites on an exact regular honeycomb grid.
   public var naturalCellAspectRatio: Double {
     switch self {
-    case .hexagonal:
+    case .hexagonal, .kagome:
       3.0.squareRoot()
     case let .rhythm(rhythm, _): rhythm.naturalCellAspectRatio
-    case .square, .brick, .halfDrop, .diamond, .triangular, .herringbone, .basketweave, .custom:
+    case .square, .brick, .halfDrop, .diamond, .triangular, .herringbone, .basketweave,
+         .cairoPentagonal, .truncatedSquare, .snubSquare, .voronoi, .bsp, .custom:
       1
     }
   }
@@ -541,6 +564,12 @@ public extension PlacementModel {
     public var opacityMultiplier: SteeringField?
     /// Position-based morph progress (`0...1`) passed to instance-aware symbols via `SymbolPlacementContext`.
     public var morphProgress: SteeringField?
+    /// Position-based color tide progress (`0...1`) decoupled from `morphProgress`.
+    public var colorProgress: SteeringField?
+    /// Optional flow-tangent alignment blending rotation toward the active steering field direction.
+    public var alignToFlow: FlowAlignment?
+    /// Spatial weight multipliers keyed by symbol ID for smooth motif-family transitions across space.
+    public var speciesWeightBias: [UUID: SteeringField]
 
     /// Disables lattice steering.
     public static let none = Self()
@@ -552,12 +581,18 @@ public extension PlacementModel {
       rotationOffsetDegrees: SteeringField? = nil,
       opacityMultiplier: SteeringField? = nil,
       morphProgress: SteeringField? = nil,
+      colorProgress: SteeringField? = nil,
+      alignToFlow: FlowAlignment? = nil,
+      speciesWeightBias: [UUID: SteeringField] = [:],
     ) {
       self.scaleMultiplier = scaleMultiplier
       self.rotationMultiplier = rotationMultiplier
       self.rotationOffsetDegrees = rotationOffsetDegrees
       self.opacityMultiplier = opacityMultiplier
       self.morphProgress = morphProgress
+      self.colorProgress = colorProgress
+      self.alignToFlow = alignToFlow
+      self.speciesWeightBias = speciesWeightBias
     }
   }
 
@@ -600,7 +635,7 @@ public extension PlacementModel {
       symbolOrder: LatticeSymbolOrder = .rowMajor,
       subdivision: LatticeSubdivision = .none,
       symbolPhases: [UUID: Grid.SymbolPhase] = [:],
-      seed: UInt64 = TesseraConfiguration.randomSeed(),
+      seed: UInt64 = Pattern.randomSeed(),
       steering: LatticeSteering = .none,
     ) {
       self.geometry = geometry

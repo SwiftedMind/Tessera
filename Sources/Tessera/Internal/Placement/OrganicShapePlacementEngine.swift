@@ -121,6 +121,19 @@ enum OrganicShapePlacementEngine {
       canvasSize: size,
       defaultValue: 0,
     )
+    let opacityMultiplierEvaluator = ShapePlacementSteering.evaluator(
+      for: configuration.steering.opacityMultiplier,
+      canvasSize: size,
+      defaultValue: 1,
+    )
+    let flowAlignmentEvaluator = rotationOffsetDegreesEvaluator ?? scaleMultiplierEvaluator ??
+      rotationMultiplierEvaluator ?? opacityMultiplierEvaluator
+    let speciesBiasEvaluators: [UUID: ShapePlacementSteering.Evaluator] = configuration.steering.speciesWeightBias
+      .reduce(into: [:]) { acc, pair in
+        if let eval = ShapePlacementSteering.evaluator(for: pair.value, canvasSize: size, defaultValue: 1) {
+          acc[pair.key] = eval
+        }
+      }
     let regionPointSampler = region.flatMap { RegionPointSampler(region: $0) }
     let sparseMaskPointSampler = alphaMask.flatMap { alphaMask -> SparseMaskPointSampler? in
       guard let discreteMask = alphaMask as? any DiscretePlacementMask else { return nil }
@@ -420,7 +433,21 @@ enum OrganicShapePlacementEngine {
             for: selectedRenderSymbol.id,
           ) ?? 0
           let rotationOffsetRadians = rotationOffsetDegrees * Double.pi / 180
-          let rotationRadians = candidateBaseParameters.rotationRadians * rotationMultiplier + rotationOffsetRadians
+          var rotationRadians = candidateBaseParameters.rotationRadians * rotationMultiplier + rotationOffsetRadians
+          if let align = configuration.steering.alignToFlow, let flowEval = flowAlignmentEvaluator {
+            let flowAngle = flowEval.gradientAngle(at: position) + align.offset.radians
+            rotationRadians = rotationRadians * (1 - align.strength) + flowAngle * align.strength
+          }
+          let candidateOpacity = max(0, min(1, opacityMultiplierEvaluator?.value(at: position) ?? 1))
+
+          // Spatial species weight bias: softly reject candidates outside their preferred region.
+          if !speciesBiasEvaluators.isEmpty,
+             let biasEval = speciesBiasEvaluators[selectedRenderSymbol.id] ?? speciesBiasEvaluators[selectedSymbol.id] {
+            let acceptProb = max(0, min(1, biasEval.value(at: position)))
+            if acceptProb < 0.999, Double.random(in: 0..<1, using: &randomGenerator) > acceptProb {
+              continue
+            }
+          }
 
           let candidateTransform = CollisionTransform(
             position: position,
@@ -522,6 +549,7 @@ enum OrganicShapePlacementEngine {
                 position: position,
                 rotationRadians: rotationRadians,
                 scale: CGFloat(scale),
+                opacity: candidateOpacity,
                 clipRect: nil,
                 collisionShape: candidateCollisionShape,
               )
@@ -557,6 +585,7 @@ enum OrganicShapePlacementEngine {
             position: position,
             rotationRadians: rotationRadians,
             scale: CGFloat(scale),
+            opacity: candidateOpacity,
             clipRect: nil,
             collisionShape: candidateCollisionShape,
           )
@@ -629,15 +658,14 @@ enum OrganicShapePlacementEngine {
           )
 
           didPlaceSymbol = true
-        } else if usesAdvancingFront, let failedAnchor = frontierAnchorIndex, activeFrontierIndices.count > 1 {
-          // Retire frontier anchors that no longer yield valid neighbors so we stay on active growth edges.
-          if let slot = activeFrontierIndices.firstIndex(of: failedAnchor) {
-            let lastSlot = activeFrontierIndices.count - 1
-            if slot != lastSlot {
-              activeFrontierIndices[slot] = activeFrontierIndices[lastSlot]
-            }
-            activeFrontierIndices.removeLast()
+        } else if usesAdvancingFront, let failedAnchor = frontierAnchorIndex, activeFrontierIndices.count > 1,
+                  // Retire frontier anchors that no longer yield valid neighbors so we stay on active growth edges.
+                  let slot = activeFrontierIndices.firstIndex(of: failedAnchor) {
+          let lastSlot = activeFrontierIndices.count - 1
+          if slot != lastSlot {
+            activeFrontierIndices[slot] = activeFrontierIndices[lastSlot]
           }
+          activeFrontierIndices.removeLast()
         }
       }
 
@@ -1495,23 +1523,21 @@ enum OrganicShapePlacementEngine {
       return nil
     }
 
-    if clearanceField != nil {
-      if let sampled = clearanceField?.sampleOpenPoint(
-        requiredInradius: requiredInradius,
-        preferLargestGap: preferLargestGap,
-        tournamentSize: preferLargestGap ? 4 : 1,
-        using: &randomGenerator,
-      ) {
-        let point = sampled.point
-        if let region, region.contains(point) == false {
-          return nil
-        }
-        if let alphaMaskContains, alphaMaskContains(point) == false {
-          diagnostics?.centerPointMaskRejects += 1
-          return nil
-        }
-        return point
+    if clearanceField != nil, let sampled = clearanceField?.sampleOpenPoint(
+      requiredInradius: requiredInradius,
+      preferLargestGap: preferLargestGap,
+      tournamentSize: preferLargestGap ? 4 : 1,
+      using: &randomGenerator,
+    ) {
+      let point = sampled.point
+      if let region, region.contains(point) == false {
+        return nil
       }
+      if let alphaMaskContains, alphaMaskContains(point) == false {
+        diagnostics?.centerPointMaskRejects += 1
+        return nil
+      }
+      return point
     }
 
     guard let point = randomPoint(
@@ -1578,8 +1604,7 @@ enum OrganicShapePlacementEngine {
       maximumFilledFraction: Double = 0.35,
       minimumAcceptedPixelCount: Int = 32,
     ) {
-      guard mask.sampling == .nearest else { return nil }
-      guard filledFraction > 0, filledFraction <= maximumFilledFraction else { return nil }
+      guard mask.sampling == .nearest, filledFraction > 0, filledFraction <= maximumFilledFraction else { return nil }
 
       var acceptedPixelIndices: [Int] = []
       acceptedPixelIndices.reserveCapacity(
@@ -1605,8 +1630,7 @@ enum OrganicShapePlacementEngine {
     func sample(
       using randomGenerator: inout some RandomNumberGenerator,
     ) -> CGPoint? {
-      guard acceptedPixelIndices.isEmpty == false else { return nil }
-      guard pixelsWide > 0, pixelsHigh > 0 else { return nil }
+      guard acceptedPixelIndices.isEmpty == false, pixelsWide > 0, pixelsHigh > 0 else { return nil }
 
       let sampleIndex = Int.random(in: 0..<acceptedPixelIndices.count, using: &randomGenerator)
       let pixelIndex = acceptedPixelIndices[sampleIndex]
@@ -1636,8 +1660,7 @@ enum OrganicShapePlacementEngine {
 
     init?(region: TesseraResolvedPolygonRegion) {
       let points = region.points
-      guard points.count >= 3 else { return nil }
-      guard let triangles = Self.triangulate(points), triangles.isEmpty == false else {
+      guard points.count >= 3, let triangles = Self.triangulate(points), triangles.isEmpty == false else {
         return nil
       }
 

@@ -86,6 +86,26 @@ enum ShapePlacementEngine {
         maskConstraintMode: maskConstraintMode,
         diagnostics: diagnostics,
       )
+    case let .path(pathConfiguration):
+      PathShapePlacementEngine.placeSymbolDescriptors(
+        in: size,
+        symbolDescriptors: symbolDescriptors,
+        pinnedSymbolDescriptors: pinnedSymbolDescriptors,
+        edgeBehavior: edgeBehavior,
+        configuration: pathConfiguration,
+        region: region,
+        alphaMask: alphaMask,
+      )
+    case let .connectedTiles(connectedConfiguration):
+      ConnectedTilePlacementEngine.placeSymbolDescriptors(
+        in: size,
+        symbolDescriptors: symbolDescriptors,
+        pinnedSymbolDescriptors: pinnedSymbolDescriptors,
+        edgeBehavior: edgeBehavior,
+        configuration: connectedConfiguration,
+        region: region,
+        alphaMask: alphaMask,
+      )
     }
 
     return ShapePlacementOrdering.normalized(placedDescriptors)
@@ -98,7 +118,7 @@ enum ShapePlacementEngine {
     switch placement {
     case let .organic(organicConfiguration):
       symbol.scaleRange ?? organicConfiguration.baseScaleRange
-    case .grid, .lattice:
+    case .grid, .lattice, .path, .connectedTiles:
       symbol.scaleRange ?? 1...1
     }
   }

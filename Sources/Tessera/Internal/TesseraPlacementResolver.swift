@@ -47,6 +47,20 @@ enum TesseraPlacementResolver {
         placement: .lattice(options),
         placementSeed: options.seed,
       )
+
+    case let .path(options):
+      return (
+        symbols: symbols,
+        placement: .path(options),
+        placementSeed: options.seed,
+      )
+
+    case let .connectedTiles(options):
+      return (
+        symbols: symbols,
+        placement: .connectedTiles(options),
+        placementSeed: options.seed,
+      )
     }
   }
 }

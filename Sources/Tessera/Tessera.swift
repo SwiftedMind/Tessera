@@ -266,7 +266,7 @@ private extension Pattern {
     switch placement {
     case let .organic(organicPlacement):
       organicPlacement.showsCollisionOverlay
-    case .grid, .lattice:
+    case .grid, .lattice, .path, .connectedTiles:
       false
     }
   }

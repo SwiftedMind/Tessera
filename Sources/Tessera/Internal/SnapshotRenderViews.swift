@@ -83,24 +83,31 @@ struct SnapshotStaticCanvasView: View {
       highlightedSymbolIDs: highlightedSymbolIDs,
       symbolEmphasis: symbolEmphasis,
     )
+    .blendMode(renderModel.baseBlendMode.swiftUIBlendMode)
 
     let layered = baseLayer
       .overlay {
         if renderModel.additionalLayers.isEmpty == false {
           ZStack {
             ForEach(renderModel.additionalLayers) { layer in
+              let layerClip: Path? = if let maskCGPath = layer.clipMaskPath {
+                Path(maskCGPath)
+              } else {
+                clipPath
+              }
               SnapshotPlacementCanvasView(
                 drawing: layer.drawing,
                 size: snapshot.size,
                 edgeBehavior: renderModel.edgeBehavior,
                 offset: layer.offset,
-                clipPath: clipPath,
+                clipPath: layerClip,
                 rendersAsynchronously: rendersAsynchronously,
                 showsCollisionShapes: showsCollisionShapes,
                 highlightedSymbolIDs: highlightedSymbolIDs,
                 symbolEmphasis: symbolEmphasis,
               )
               .opacity(layer.opacity)
+              .blendMode(layer.blendMode.swiftUIBlendMode)
               .zIndex(layer.zIndex)
             }
           }
@@ -675,6 +682,8 @@ struct SnapshotLayerDrawing {
         variantIndex: bucket,
         seed: placement.instanceSeed,
         morphProgress: canonicalMorph,
+        colorProgress: placement.hasColorField ? placement.colorProgress : nil,
+        time: placement.animationTime,
       )
       contextsByKey[key] = ResolvedSymbolVariant(symbol: symbol, bucket: bucket, context: context)
       orderedKeys.append(key)
@@ -808,15 +817,21 @@ struct SnapshotPlacementCanvasView: View {
         ).insetBy(dx: -radius, dy: -radius)
       })
       let wrappedGrid = !drawing.gridBands.isEmpty && offsets.count > 1
+      let vectorSymbolsByID: [UUID: Symbol] = symbols.reduce(into: [:]) { acc, sym in
+        if sym.hasVectorGraphic { acc[sym.id] = sym }
+      }
       for index in 0..<(wrappedGrid ? copies.count : orderedRenderEntries.count) {
         let entry = orderedRenderEntries[wrappedGrid ? copies[index].index : index]
         switch entry {
         case let .generated(placedSymbol, _):
+          let vectorSym = vectorSymbolsByID[placedSymbol.renderSymbolId]
           let resolvedSymbolKey = resolvedKey(entry)
-          guard let symbol = resolvedSymbolsByKey[resolvedSymbolKey] else { continue }
+          let resolvedSymbol = vectorSym == nil ? resolvedSymbolsByKey[resolvedSymbolKey] : nil
+          guard vectorSym != nil || resolvedSymbol != nil else { continue }
 
+          let refSize = vectorSym?.resolvedVectorGraphic()?.size ?? resolvedSymbol?.size ?? .zero
           let maxAxisScale = abs(placedSymbol.scale) * max(abs(placedSymbol.scaleX), abs(placedSymbol.scaleY))
-          let visualHalfDiagonal = hypot(symbol.size.width, symbol.size.height) * 0.5 * maxAxisScale + 2
+          let visualHalfDiagonal = hypot(refSize.width, refSize.height) * 0.5 * maxAxisScale + 2
           let baseX = wrappedOffset.width + placedSymbol.position.x
           let baseY = wrappedOffset.height + placedSymbol.position.y
 
@@ -835,6 +850,9 @@ struct SnapshotPlacementCanvasView: View {
             }
 
             var symbolContext = context
+            if placedSymbol.blendMode != .normal {
+              symbolContext.blendMode = placedSymbol.blendMode.graphicsBlendMode
+            }
             if placedSymbol.opacity < 1 {
               symbolContext.opacity *= max(0, placedSymbol.opacity)
             }
@@ -859,7 +877,24 @@ struct SnapshotPlacementCanvasView: View {
               y: placedSymbol.scale * placedSymbol.scaleY,
             )
             if let tint = placedSymbol.tint { symbolContext.applyPlacementTint(tint) }
-            symbolContext.draw(symbol, at: .zero, anchor: .center)
+            if let vectorSym {
+              let instanceCtx = SymbolPlacementContext(
+                variantIndex: placedSymbol.occurrenceIndex,
+                seed: placedSymbol.instanceSeed,
+                morphProgress: placedSymbol.hasMorphField ? placedSymbol.morphProgress : nil,
+                colorProgress: placedSymbol.hasColorField ? placedSymbol.colorProgress : nil,
+                time: placedSymbol.animationTime,
+                normalizedPosition: CGPoint(
+                  x: drawSize.width > 0 ? placedSymbol.position.x / drawSize.width : 0.5,
+                  y: drawSize.height > 0 ? placedSymbol.position.y / drawSize.height : 0.5,
+                ),
+              )
+              if let graphic = vectorSym.resolvedVectorGraphic(for: instanceCtx) {
+                graphic.draw(in: &symbolContext)
+              }
+            } else if let symbol = resolvedSymbol {
+              symbolContext.draw(symbol, at: .zero, anchor: .center)
+            }
 
             if showsCollisionShapes,
                let overlayShape = overlayShapesBySymbolID[placedSymbol.renderSymbolId] {

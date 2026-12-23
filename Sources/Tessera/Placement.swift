@@ -33,6 +33,10 @@ public enum TesseraPlacement: Sendable {
   case grid(Grid)
   /// Generalized geometric lattice placement with symmetry groups, discrete transforms, and subdivision.
   case lattice(Lattice)
+  /// Spline & curve-guided placement (ogees, garlands, vines, ribbons).
+  case path(PlacementModel.PathPlacement)
+  /// Toroidal edge-socket / Wave-Function-Collapse interlocking tile placement.
+  case connectedTiles(PlacementModel.ConnectedTilePlacement)
 
   /// Public grid placement options.
   ///
@@ -316,7 +320,7 @@ public enum TesseraPlacement: Sendable {
       sizing: Sizing,
       offsetStrategy: GridOffsetStrategy = .none,
       symbolOrder: GridSymbolOrder = .rowMajor,
-      seed: UInt64 = TesseraConfiguration.randomSeed(),
+      seed: UInt64 = Pattern.randomSeed(),
       symbolPhases: [UUID: SymbolPhase] = [:],
       steering: GridSteering = .none,
       showsGridOverlay: Bool = false,

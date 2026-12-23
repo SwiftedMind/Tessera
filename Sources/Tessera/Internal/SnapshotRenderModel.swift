@@ -58,6 +58,14 @@ struct SnapshotPlacementDescriptor: Hashable {
   var morphProgress: Double = 0.5
   /// Whether an explicit morph steering field produced `morphProgress`.
   var hasMorphField: Bool = false
+  /// Evaluated color tide progress (`0...1`) when a `colorProgress` steering field is active.
+  var colorProgress: Double = 0.5
+  /// Whether an explicit color steering field produced `colorProgress`.
+  var hasColorField: Bool = false
+  /// Optional per-placement blend mode inherited from the resolved leaf symbol.
+  var blendMode: TesseraBlendMode = .normal
+  /// Normalized periodic animation phase (`0..<1`) when evaluated for a kinetic frame.
+  var animationTime: Double = 0
 }
 
 /// One resolved composable pattern layer rendered alongside the base layer.
@@ -69,6 +77,9 @@ struct SnapshotPatternLayer: Identifiable, @unchecked Sendable {
   var offset: CGSize
   var opacity: Double
   var zIndex: Double
+  var blendMode: TesseraBlendMode = .normal
+  /// Optional combined silhouette clip path when `interaction == .clipToPreviousLayer`.
+  var clipMaskPath: CGPath?
 }
 
 /// One resolved mosaic render layer inside a snapshot.
@@ -107,6 +118,7 @@ struct SnapshotRenderModel {
   var baseSymbols: [Symbol] { baseDrawing.sourceSymbols }
   var basePlacements: [SnapshotPlacementDescriptor] { baseDrawing.placements }
   var baseOffset: CGSize
+  var baseBlendMode: TesseraBlendMode = .normal
   var additionalLayers: [SnapshotPatternLayer] = []
   var mosaics: [SnapshotMosaicLayer]
   let pinOverlay: SnapshotLayerDrawing?

@@ -231,8 +231,12 @@ enum LatticeShapePlacementEngine {
         let steeredRotOffsetRadians = (rotationOffsetEvaluator?
           .transformValue(at: position, for: renderSymbol.id) ?? 0) * Double.pi / 180
         let copyRotationRadians = copy.rotationDegrees * Double.pi / 180
-        let finalRotationRadians = baseSiteRotationRadians * steeredRotMultiplier +
+        var finalRotationRadians = baseSiteRotationRadians * steeredRotMultiplier +
           copyRotationRadians + steeredRotOffsetRadians
+        if let align = configuration.steering.alignToFlow, let flowEval = alignmentFieldEvaluator {
+          let flowAngle = flowEval.gradientAngle(at: position) + align.offset.radians
+          finalRotationRadians = finalRotationRadians * (1 - align.strength) + flowAngle * align.strength
+        }
 
         let finalFlipX = (site.flipX != cellRuleFlip.flipX) != copy.flipX
         let finalFlipY = (site.flipY != cellRuleFlip.flipY) != copy.flipY
@@ -358,7 +362,8 @@ enum LatticeShapePlacementEngine {
           if geometry == .basketweave, colCount.isMultiple(of: 2) == false {
             colCount += 1
           }
-        case .square, .diamond, .hexagonal, .herringbone, .rhythm, .custom:
+        case .square, .diamond, .hexagonal, .herringbone, .rhythm, .cairoPentagonal,
+             .kagome, .truncatedSquare, .snubSquare, .voronoi, .bsp, .custom:
           break
         }
       }
@@ -409,6 +414,62 @@ enum LatticeShapePlacementEngine {
   ) {
     let cellW = grid.cellSize.width
     let cellH = grid.cellSize.height
+
+    // Tile-wide global geometries (Toroidal Voronoi & Mondrian BSP) compute directly over the whole placement area.
+    switch geometry {
+    case let .voronoi(cellCount, relaxationIterations, vSeed):
+      let tileSize = CGSize(width: cellW * CGFloat(grid.columnCount), height: cellH * CGFloat(grid.rowCount))
+      let effectiveSeed = vSeed == 0 ? seed : vSeed
+      let cells = LatticeGeometry.voronoiCells(
+        in: tileSize,
+        cellCount: cellCount,
+        relaxationIterations: relaxationIterations,
+        seed: effectiveSeed,
+      )
+      let avgSide = sqrt((tileSize.width * tileSize.height) / CGFloat(max(1, cells.count)))
+      for (i, cell) in cells.enumerated() {
+        let relScale = avgSide > 0 ? Double(cell.inscribedRadius * 2 / avgSide) : 1
+        output.append(LatticeSite(
+          position: CGPoint(x: grid.origin.x + cell.center.x, y: grid.origin.y + cell.center.y),
+          baseRotationDegrees: 0,
+          scaleMultiplier: max(0.35, min(1.6, relScale)),
+          flipX: false,
+          flipY: false,
+          cellRow: i / max(1, grid.columnCount),
+          cellColumn: i % max(1, grid.columnCount),
+          subIndex: i,
+        ))
+      }
+      return
+
+    case let .bsp(minCellFraction, splitProbability, bSeed):
+      let tileSize = CGSize(width: cellW * CGFloat(grid.columnCount), height: cellH * CGFloat(grid.rowCount))
+      let effectiveSeed = bSeed == 0 ? seed : bSeed
+      let rects = LatticeGeometry.bspRects(
+        in: CGRect(origin: grid.origin, size: tileSize),
+        minCellFraction: minCellFraction,
+        splitProbability: splitProbability,
+        seed: effectiveSeed,
+      )
+      let refSide = min(tileSize.width, tileSize.height) * 0.28
+      for (i, rect) in rects.enumerated() {
+        let relScale = refSide > 0 ? Double(min(rect.width, rect.height) / refSide) : 1
+        output.append(LatticeSite(
+          position: CGPoint(x: rect.midX, y: rect.midY),
+          baseRotationDegrees: rect.width >= rect.height ? 0 : 90,
+          scaleMultiplier: max(0.3, min(1.8, relScale)),
+          flipX: false,
+          flipY: false,
+          cellRow: i,
+          cellColumn: 0,
+          subIndex: i,
+        ))
+      }
+      return
+
+    default:
+      break
+    }
 
     for visibleRow in 0..<grid.rowCount {
       let row = grid.absoluteRowIndex(forVisibleRowIndex: visibleRow)
@@ -732,6 +793,68 @@ enum LatticeShapePlacementEngine {
           flipX: false, flipY: false, cellRow: row, cellColumn: column, subIndex: index,
         ))
       }
+
+    case .cairoPentagonal:
+      // 4 interlocking pentagonal sites per cell at 0°, 90°, 180°, 270°.
+      let sites: [(Double, Double, Double)] = [
+        (0.25, 0.18, 0), (0.82, 0.25, 90), (0.75, 0.82, 180), (0.18, 0.75, 270),
+      ]
+      for (idx, s) in sites.enumerated() {
+        output.append(LatticeSite(
+          position: CGPoint(x: cellRect.minX + w * s.0, y: cellRect.minY + h * s.1),
+          baseRotationDegrees: s.2, scaleMultiplier: scaleMultiplier * 0.56,
+          flipX: false, flipY: false, cellRow: row * 2 + idx / 2, cellColumn: column * 2 + idx % 2, subIndex: idx,
+        ))
+      }
+
+    case .kagome:
+      // Archimedean 3.6.3.6: 1 large hexagon center + 2 opposing triangle accents.
+      output.append(LatticeSite(
+        position: CGPoint(x: cellRect.midX, y: cellRect.midY),
+        baseRotationDegrees: 0, scaleMultiplier: scaleMultiplier * 0.78,
+        flipX: false, flipY: false, cellRow: row, cellColumn: column * 3, subIndex: 0,
+      ))
+      output.append(LatticeSite(
+        position: CGPoint(x: cellRect.minX + w * 0.17, y: cellRect.minY + h * 0.25),
+        baseRotationDegrees: 0, scaleMultiplier: scaleMultiplier * 0.42,
+        flipX: false, flipY: false, cellRow: row, cellColumn: column * 3 + 1, subIndex: 1,
+      ))
+      output.append(LatticeSite(
+        position: CGPoint(x: cellRect.minX + w * 0.83, y: cellRect.minY + h * 0.75),
+        baseRotationDegrees: 180, scaleMultiplier: scaleMultiplier * 0.42,
+        flipX: false, flipY: false, cellRow: row, cellColumn: column * 3 + 2, subIndex: 2,
+      ))
+
+    case .truncatedSquare:
+      // Archimedean 4.8.8: primary octagon at center + rotated square accent at cell corner.
+      output.append(LatticeSite(
+        position: CGPoint(x: cellRect.midX, y: cellRect.midY),
+        baseRotationDegrees: 0, scaleMultiplier: scaleMultiplier * 0.82,
+        flipX: false, flipY: false, cellRow: row * 2, cellColumn: column, subIndex: 0,
+      ))
+      output.append(LatticeSite(
+        position: CGPoint(x: cellRect.minX, y: cellRect.minY),
+        baseRotationDegrees: 45, scaleMultiplier: scaleMultiplier * 0.44,
+        flipX: false, flipY: false, cellRow: row * 2 + 1, cellColumn: column, subIndex: 1,
+      ))
+
+    case .snubSquare:
+      // Archimedean 3.3.4.3.4: 2 tilted squares (+15°/-15°) + 4 surrounding triangle sites.
+      let sites: [(Double, Double, Double, Double)] = [
+        (0.25, 0.25, 15, 0.56), (0.75, 0.75, -15, 0.56),
+        (0.75, 0.18, 0, 0.36), (0.82, 0.38, 180, 0.36),
+        (0.25, 0.82, 180, 0.36), (0.18, 0.62, 0, 0.36),
+      ]
+      for (idx, s) in sites.enumerated() {
+        output.append(LatticeSite(
+          position: CGPoint(x: cellRect.minX + w * s.0, y: cellRect.minY + h * s.1),
+          baseRotationDegrees: s.2, scaleMultiplier: scaleMultiplier * s.3,
+          flipX: false, flipY: false, cellRow: row * 2 + idx / 3, cellColumn: column * 3 + idx % 3, subIndex: idx,
+        ))
+      }
+
+    case .voronoi, .bsp:
+      break
 
     case let .custom(basisU, basisV):
       let uX = basisU.dx.isFinite ? basisU.dx : 1

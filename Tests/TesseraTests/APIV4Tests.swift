@@ -244,19 +244,18 @@ import Testing
   #expect(options.subgrids[0].symbolOrder == .snake)
   #expect(options.subgrids[0].seed == 505)
 
-  let legacy = pattern.legacyConfiguration
-  #expect(Set(legacy.symbols.map(\.id)) == Set([regularID, subgridID]))
-
-  guard case let .grid(legacyOptions) = legacy.placement else {
-    Issue.record("Expected legacy grid placement")
+  let resolved = TesseraPlacementResolver.resolve(symbols: pattern.symbols, placement: pattern.placement)
+  #expect(Set(resolved.symbols.map(\.id)) == Set([regularID, subgridID]))
+  guard case let .grid(resolvedOptions) = resolved.placement else {
+    Issue.record("Expected resolved grid placement")
     return
   }
 
-  #expect(legacyOptions.subgrids.count == 1)
-  #expect(legacyOptions.subgrids[0].symbolIDs == [subgridID])
-  #expect(legacyOptions.subgrids[0].symbolOrder == .snake)
-  #expect(legacyOptions.subgrids[0].seed == 505)
-  #expect(legacyOptions.subgrids[0].grid == nil)
+  #expect(resolvedOptions.subgrids.count == 1)
+  #expect(resolvedOptions.subgrids[0].symbolIDs == [subgridID])
+  #expect(resolvedOptions.subgrids[0].symbolOrder == .snake)
+  #expect(resolvedOptions.subgrids[0].seed == 505)
+  #expect(resolvedOptions.subgrids[0].grid == nil)
 }
 
 @Test func `grid options can wrap internal base configuration`() throws {
@@ -451,10 +450,6 @@ import Testing
   pattern.offset = CGSize(width: -1, height: 8)
   #expect(pattern.offset.width == -1)
   #expect(pattern.offset.height == 8)
-
-  let legacy = pattern.legacyConfiguration
-  #expect(legacy.patternOffset.width == -1)
-  #expect(legacy.patternOffset.height == 8)
 }
 
 @Test func `automatic collider builds circle collision shape`() {

@@ -3,11 +3,11 @@
 import CoreGraphics
 import Foundation
 
-/// Evaluates value-based steering fields in normalized tile space.
+/// Evaluates scalar and vector steering fields in normalized tile space.
 enum ShapePlacementSteering {
   /// Prepared evaluator for repeated sampling of a steering field on a fixed canvas.
   struct Evaluator {
-    private enum PreparedShape {
+    private indirect enum PreparedShape {
       case linear(
         from: PlacementModel.SteeringField.Point,
         axisX: Double,
@@ -18,6 +18,11 @@ enum ShapePlacementSteering {
       case wave(frequencyX: Double, frequencyY: Double, phase: Double)
       case checker(columns: Int, rows: Int)
       case seamlessNoise(frequency: Double, seed: UInt64, octaves: Int)
+      case curlNoise(frequency: Double, seed: UInt64, octaves: Int, phase: Double)
+      case vortex(center: CGPoint, strength: Double, falloffRadius: Double)
+      case distanceTo(boundary: BoundarySDF, range: Double)
+      case imageLuminance(LuminanceField)
+      case combined(PreparedShape, PreparedShape, PlacementModel.SteeringField.CombineOperation)
     }
 
     private var preparedShape: PreparedShape
@@ -27,121 +32,145 @@ enum ShapePlacementSteering {
     private var canvasSize: CGSize
     private var defaultValue: Double
     private let transformSymbolIDs: Set<UUID>?
+    private var timePhase: Double
 
     fileprivate init(
       field: PlacementModel.SteeringField,
       canvasSize: CGSize,
       defaultValue: Double,
+      time: Double = 0,
     ) {
-      let lower = ShapePlacementSteering.sanitize(field.values.lowerBound, fallback: defaultValue)
-      let upper = ShapePlacementSteering.sanitize(field.values.upperBound, fallback: defaultValue)
-
-      self.lower = lower
-      self.upper = upper
+      lower = ShapePlacementSteering.sanitize(field.values.lowerBound, fallback: defaultValue)
+      upper = ShapePlacementSteering.sanitize(field.values.upperBound, fallback: defaultValue)
       easing = field.easing
       self.canvasSize = canvasSize
       self.defaultValue = defaultValue
       transformSymbolIDs = field.transformSymbolIDs
+      timePhase = time.isFinite ? time : 0
+      preparedShape = Self.prepare(field.shape, canvasSize: canvasSize)
+    }
 
-      switch field.shape {
-      case let .linear(from: from, to: to):
+    private static func prepare(
+      _ shape: PlacementModel.SteeringField.Shape,
+      canvasSize: CGSize,
+    ) -> PreparedShape {
+      switch shape {
+      case let .linear(from, to):
         let normalizedFrom = ShapePlacementSteering.normalizedFieldPoint(from)
         let normalizedTo = ShapePlacementSteering.normalizedFieldPoint(to)
         let axisX = normalizedTo.x - normalizedFrom.x
         let axisY = normalizedTo.y - normalizedFrom.y
-        let axisLengthSquared = axisX * axisX + axisY * axisY
-        preparedShape = .linear(
+        return .linear(
           from: normalizedFrom,
           axisX: axisX,
           axisY: axisY,
-          axisLengthSquared: axisLengthSquared,
+          axisLengthSquared: axisX * axisX + axisY * axisY,
         )
-      case let .radial(center: center, radius: radius):
+      case let .radial(center, radius):
         let normalizedCenter = ShapePlacementSteering.normalizedFieldPoint(center)
-        let centerPoint = ShapePlacementSteering.pointFromNormalized(
-          normalizedCenter,
-          canvasSize: canvasSize,
-        )
-        let radiusPoints = ShapePlacementSteering.resolvedRadius(
-          radius,
-          center: centerPoint,
-          canvasSize: canvasSize,
-        )
-        preparedShape = .radial(center: centerPoint, radius: radiusPoints)
+        let centerPoint = ShapePlacementSteering.pointFromNormalized(normalizedCenter, canvasSize: canvasSize)
+        let radiusPoints = ShapePlacementSteering.resolvedRadius(radius, center: centerPoint, canvasSize: canvasSize)
+        return .radial(center: centerPoint, radius: radiusPoints)
       case let .wave(frequencyX, frequencyY, phase):
-        preparedShape = .wave(
+        return .wave(
           frequencyX: ShapePlacementSteering.sanitize(frequencyX, fallback: 0),
           frequencyY: ShapePlacementSteering.sanitize(frequencyY, fallback: 0),
           phase: ShapePlacementSteering.sanitize(phase, fallback: 0),
         )
       case let .checker(columns, rows):
-        preparedShape = .checker(columns: max(1, columns), rows: max(1, rows))
+        return .checker(columns: max(1, columns), rows: max(1, rows))
       case let .seamlessNoise(frequency, seed, octaves):
-        preparedShape = .seamlessNoise(
+        return .seamlessNoise(
           frequency: max(0.01, ShapePlacementSteering.sanitize(frequency, fallback: 1)),
           seed: seed,
           octaves: max(1, min(4, octaves)),
         )
+      case let .curlNoise(frequency, seed, octaves, phase):
+        return .curlNoise(
+          frequency: max(0.01, ShapePlacementSteering.sanitize(frequency, fallback: 1)),
+          seed: seed,
+          octaves: max(1, min(4, octaves)),
+          phase: ShapePlacementSteering.sanitize(phase, fallback: 0),
+        )
+      case let .vortex(center, strength, falloff):
+        let normalizedCenter = ShapePlacementSteering.normalizedFieldPoint(center)
+        let centerPoint = ShapePlacementSteering.pointFromNormalized(normalizedCenter, canvasSize: canvasSize)
+        let shortest = max(1, Double(min(canvasSize.width, canvasSize.height)))
+        return .vortex(
+          center: centerPoint,
+          strength: ShapePlacementSteering.sanitize(strength, fallback: 1),
+          falloffRadius: max(1, ShapePlacementSteering.sanitize(falloff, fallback: 0.5) * shortest),
+        )
+      case let .distanceTo(boundary, range):
+        return .distanceTo(boundary: boundary, range: max(1, ShapePlacementSteering.sanitize(range, fallback: 80)))
+      case let .imageLuminance(field):
+        return .imageLuminance(field)
+      case let .combined(lhs, rhs, op):
+        return .combined(prepare(lhs, canvasSize: canvasSize), prepare(rhs, canvasSize: canvasSize), op)
       }
     }
 
     func transformValue(at position: CGPoint, for symbolID: UUID) -> Double {
       if let transformSymbolIDs, !transformSymbolIDs.contains(symbolID) { return defaultValue }
-
       return value(at: position)
     }
 
     func value(at position: CGPoint) -> Double {
-      let progress: Double = switch preparedShape {
-      case let .linear(from: from, axisX: axisX, axisY: axisY, axisLengthSquared: axisLengthSquared):
-        linearProgress(
-          position: position,
-          from: from,
-          axisX: axisX,
-          axisY: axisY,
-          axisLengthSquared: axisLengthSquared,
-        )
-      case let .radial(center: center, radius: radius):
-        radialProgress(
-          position: position,
-          center: center,
-          radius: radius,
-        )
-      case let .wave(frequencyX, frequencyY, phase):
-        waveProgress(
-          position: position,
-          frequencyX: frequencyX,
-          frequencyY: frequencyY,
-          phase: phase,
-        )
-      case let .checker(columns, rows):
-        checkerProgress(
-          position: position,
-          columns: columns,
-          rows: rows,
-        )
-      case let .seamlessNoise(frequency, seed, octaves):
-        seamlessNoiseProgress(
-          position: position,
-          frequency: frequency,
-          seed: seed,
-          octaves: octaves,
-        )
-      }
-
+      let progress = evaluateProgress(preparedShape, at: position)
       let eased = ShapePlacementSteering.easedProgress(progress, easing: easing)
       let interpolated = lower + (upper - lower) * eased
       return ShapePlacementSteering.sanitize(interpolated, fallback: defaultValue)
     }
 
-    /// Returns the local field gradient direction angle in radians at `position` (used for flow-aligned rotation).
+    /// Returns the local field flow direction angle in radians at `position` (tangent for curl/vortex, gradient
+    /// otherwise).
     func gradientAngle(at position: CGPoint) -> Double {
       switch preparedShape {
       case let .linear(_, axisX, axisY, _):
         return atan2(axisY, axisX)
       case let .radial(center, _):
         return Double(atan2(position.y - center.y, position.x - center.x))
-      case .wave, .checker, .seamlessNoise:
+      case let .vortex(center, strength, _):
+        let dx = Double(position.x - center.x)
+        let dy = Double(position.y - center.y)
+        let radial = atan2(dy, dx)
+        return radial + (strength >= 0 ? Double.pi * 0.5 : -Double.pi * 0.5)
+      case let .curlNoise(frequency, seed, octaves, phase):
+        // Divergence-free 2D curl: v = (∂ψ/∂y, -∂ψ/∂x) on the seamless 4D torus.
+        let step = max(min(canvasSize.width, canvasSize.height) * 0.004, 0.5)
+        let dPsiDy = seamlessNoiseProgress(
+          position: CGPoint(x: position.x, y: position.y + step),
+          frequency: frequency,
+          seed: seed,
+          octaves: octaves,
+          phase: phase + timePhase,
+        ) - seamlessNoiseProgress(
+          position: CGPoint(x: position.x, y: position.y - step),
+          frequency: frequency,
+          seed: seed,
+          octaves: octaves,
+          phase: phase + timePhase,
+        )
+        let dPsiDx = seamlessNoiseProgress(
+          position: CGPoint(x: position.x + step, y: position.y),
+          frequency: frequency,
+          seed: seed,
+          octaves: octaves,
+          phase: phase + timePhase,
+        ) - seamlessNoiseProgress(
+          position: CGPoint(x: position.x - step, y: position.y),
+          frequency: frequency,
+          seed: seed,
+          octaves: octaves,
+          phase: phase + timePhase,
+        )
+        guard abs(dPsiDy) > 1e-9 || abs(dPsiDx) > 1e-9 else { return 0 }
+
+        return atan2(-dPsiDx, dPsiDy)
+      case let .distanceTo(boundary, _):
+        let n = boundary.gradient(at: position)
+        return Double(atan2(n.x, -n.y))
+      case .wave, .checker, .seamlessNoise, .imageLuminance, .combined:
         let step = max(min(canvasSize.width, canvasSize.height) * 0.004, 0.5)
         let dx = value(at: CGPoint(x: position.x + step, y: position.y)) -
           value(at: CGPoint(x: position.x - step, y: position.y))
@@ -153,23 +182,78 @@ enum ShapePlacementSteering {
       }
     }
 
-    private func waveProgress(
-      position: CGPoint,
-      frequencyX: Double,
-      frequencyY: Double,
-      phase: Double,
-    ) -> Double {
+    private func evaluateProgress(_ shape: PreparedShape, at position: CGPoint) -> Double {
+      switch shape {
+      case let .linear(from, axisX, axisY, axisLengthSquared):
+        return linearProgress(
+          position: position,
+          from: from,
+          axisX: axisX,
+          axisY: axisY,
+          axisLengthSquared: axisLengthSquared,
+        )
+      case let .radial(center, radius):
+        return radialProgress(position: position, center: center, radius: radius)
+      case let .wave(frequencyX, frequencyY, phase):
+        return waveProgress(
+          position: position,
+          frequencyX: frequencyX,
+          frequencyY: frequencyY,
+          phase: phase + timePhase,
+        )
+      case let .checker(columns, rows):
+        return checkerProgress(position: position, columns: columns, rows: rows)
+      case let .seamlessNoise(frequency, seed, octaves):
+        return seamlessNoiseProgress(
+          position: position,
+          frequency: frequency,
+          seed: seed,
+          octaves: octaves,
+          phase: timePhase,
+        )
+      case let .curlNoise(frequency, seed, octaves, phase):
+        return seamlessNoiseProgress(
+          position: position,
+          frequency: frequency,
+          seed: seed,
+          octaves: octaves,
+          phase: phase + timePhase,
+        )
+      case let .vortex(center, strength, falloffRadius):
+        let dist = Double(hypot(position.x - center.x, position.y - center.y))
+        let falloff = exp(-pow(dist / max(1, falloffRadius), 2))
+        let angle = Double(atan2(position.y - center.y, position.x - center.x))
+        let swirl = 0.5 + 0.5 * sin(angle * 2 + dist / max(1, falloffRadius) * strength * 4 + timePhase * 2 * .pi)
+        return ShapePlacementSteering.clamp(falloff * swirl + (1 - falloff) * 0.5, min: 0, max: 1)
+      case let .distanceTo(boundary, range):
+        let d = Double(boundary.distance(at: position))
+        return ShapePlacementSteering.clamp(d / max(1, range), min: 0, max: 1)
+      case let .imageLuminance(field):
+        let u = canvasSize.width > 0 ? Double(position.x / canvasSize.width) : 0.5
+        let v = canvasSize.height > 0 ? Double(position.y / canvasSize.height) : 0.5
+        return ShapePlacementSteering.clamp(field.sample(u: u, v: v), min: 0, max: 1)
+      case let .combined(lhs, rhs, op):
+        let a = evaluateProgress(lhs, at: position)
+        let b = evaluateProgress(rhs, at: position)
+        let combined: Double = switch op {
+        case .add: (a + b) * 0.5
+        case .multiply: a * b
+        case let .mix(t): a + (b - a) * ShapePlacementSteering.clamp(t, min: 0, max: 1)
+        case .max: max(a, b)
+        case .min: min(a, b)
+        }
+        return ShapePlacementSteering.clamp(combined, min: 0, max: 1)
+      }
+    }
+
+    private func waveProgress(position: CGPoint, frequencyX: Double, frequencyY: Double, phase: Double) -> Double {
       let u = canvasSize.width > 0 ? Double(position.x / canvasSize.width) : 0
       let v = canvasSize.height > 0 ? Double(position.y / canvasSize.height) : 0
       let angle = 2 * Double.pi * (frequencyX * u + frequencyY * v + phase)
       return 0.5 + 0.5 * sin(angle)
     }
 
-    private func checkerProgress(
-      position: CGPoint,
-      columns: Int,
-      rows: Int,
-    ) -> Double {
+    private func checkerProgress(position: CGPoint, columns: Int, rows: Int) -> Double {
       let u = canvasSize.width > 0 ? Double(position.x / canvasSize.width) : 0
       let v = canvasSize.height > 0 ? Double(position.y / canvasSize.height) : 0
       let col = Int(floor(u * Double(columns)))
@@ -177,21 +261,21 @@ enum ShapePlacementSteering {
       return (col + row).isMultiple(of: 2) ? 0 : 1
     }
 
-    /// Evaluates seamless 4D-torus fractal value noise (`0...1`) that wraps smoothly across all four tile borders.
+    /// Evaluates seamless 4D-torus fractal value noise (`0...1`) with optional periodic time `phase`.
     private func seamlessNoiseProgress(
       position: CGPoint,
       frequency: Double,
       seed: UInt64,
       octaves: Int,
+      phase: Double = 0,
     ) -> Double {
       let u = canvasSize.width > 0 ? Double(position.x / canvasSize.width) : 0
       let v = canvasSize.height > 0 ? Double(position.y / canvasSize.height) : 0
-      let twoPiU = 2 * Double.pi * u
-      let twoPiV = 2 * Double.pi * v
-      let cosU = cos(twoPiU)
-      let sinU = sin(twoPiU)
-      let cosV = cos(twoPiV)
-      let sinV = sin(twoPiV)
+      let phaseRad = 2 * Double.pi * phase
+      let twoPiU = 2 * Double.pi * u + phaseRad
+      let twoPiV = 2 * Double.pi * v - phaseRad
+      let cosU = cos(twoPiU), sinU = sin(twoPiU)
+      let cosV = cos(twoPiV), sinV = sin(twoPiV)
 
       var sum = 0.0
       var amplitude = 1.0
@@ -217,10 +301,7 @@ enum ShapePlacementSteering {
     }
 
     private static func valueNoise4D(x: Double, y: Double, z: Double, w: Double, seed: UInt64) -> Double {
-      let x0 = Int(floor(x))
-      let y0 = Int(floor(y))
-      let z0 = Int(floor(z))
-      let w0 = Int(floor(w))
+      let x0 = Int(floor(x)), y0 = Int(floor(y)), z0 = Int(floor(z)), w0 = Int(floor(w))
       let fx = quinticFade(x - Double(x0))
       let fy = quinticFade(y - Double(y0))
       let fz = quinticFade(z - Double(z0))
@@ -260,7 +341,6 @@ enum ShapePlacementSteering {
       h = (h ^ (h >> 30)) &* 0xBF58_476D_1CE4_E5B9
       h = (h ^ (h >> 27)) &* 0x94D0_49BB_1331_11EB
       h ^= h >> 31
-      // Map top 53 bits cleanly to [0, 1).
       return Double(h >> 11) * (1.0 / 9_007_199_254_740_992.0)
     }
 
@@ -271,29 +351,17 @@ enum ShapePlacementSteering {
       axisY: Double,
       axisLengthSquared: Double,
     ) -> Double {
-      guard axisLengthSquared > 0.000_000_1 else {
-        return 0
-      }
+      guard axisLengthSquared > 0.000_000_1 else { return 0 }
 
       let normalizedPoint = ShapePlacementSteering.normalizedPosition(position, canvasSize: canvasSize)
-      let pointOffsetX = normalizedPoint.x - from.x
-      let pointOffsetY = normalizedPoint.y - from.y
-      let projected = (pointOffsetX * axisX + pointOffsetY * axisY) / axisLengthSquared
+      let projected = ((normalizedPoint.x - from.x) * axisX + (normalizedPoint.y - from.y) * axisY) / axisLengthSquared
       return ShapePlacementSteering.clamp(projected, min: 0, max: 1)
     }
 
-    private func radialProgress(
-      position: CGPoint,
-      center: CGPoint,
-      radius: Double,
-    ) -> Double {
-      guard radius > 0.000_000_1 else {
-        return 0
-      }
+    private func radialProgress(position: CGPoint, center: CGPoint, radius: Double) -> Double {
+      guard radius > 0.000_000_1 else { return 0 }
 
-      let deltaX = position.x - center.x
-      let deltaY = position.y - center.y
-      let distance = Double(hypot(deltaX, deltaY))
+      let distance = Double(hypot(position.x - center.x, position.y - center.y))
       return ShapePlacementSteering.clamp(distance / radius, min: 0, max: 1)
     }
   }
@@ -302,10 +370,11 @@ enum ShapePlacementSteering {
     for field: PlacementModel.SteeringField?,
     canvasSize: CGSize,
     defaultValue: Double = 1,
+    time: Double = 0,
   ) -> Evaluator? {
     guard let field else { return nil }
 
-    return Evaluator(field: field, canvasSize: canvasSize, defaultValue: defaultValue)
+    return Evaluator(field: field, canvasSize: canvasSize, defaultValue: defaultValue, time: time)
   }
 
   static func value(
@@ -313,24 +382,21 @@ enum ShapePlacementSteering {
     position: CGPoint,
     canvasSize: CGSize,
     defaultValue: Double = 1,
+    time: Double = 0,
   ) -> Double {
-    guard let evaluator = evaluator(for: field, canvasSize: canvasSize, defaultValue: defaultValue) else {
+    guard let evaluator = evaluator(for: field, canvasSize: canvasSize, defaultValue: defaultValue, time: time) else {
       return defaultValue
     }
 
     return evaluator.value(at: position)
   }
 
-  static func maximumValue(
-    for field: PlacementModel.SteeringField?,
-    defaultValue: Double = 1,
-  ) -> Double {
+  static func maximumValue(for field: PlacementModel.SteeringField?, defaultValue: Double = 1) -> Double {
     guard let field else { return defaultValue }
 
     let lower = sanitize(field.values.lowerBound, fallback: defaultValue)
     let upper = sanitize(field.values.upperBound, fallback: defaultValue)
-    let maximum = max(lower, upper)
-    return sanitize(maximum, fallback: defaultValue)
+    return sanitize(max(lower, upper), fallback: defaultValue)
   }
 
   private static func resolvedRadius(
@@ -345,97 +411,52 @@ enum ShapePlacementSteering {
       let width = max(0, Double(canvasSize.width))
       let height = max(0, Double(canvasSize.height))
       let sanitizedFraction = sanitize(fraction, fallback: 0)
-      guard sanitizedFraction > 0 else {
-        return autoFarthestCornerRadius(center: center, canvasSize: canvasSize)
-      }
+      guard sanitizedFraction > 0 else { return autoFarthestCornerRadius(center: center, canvasSize: canvasSize) }
 
-      let resolved = sanitizedFraction * min(width, height)
-      let sanitizedResolved = sanitize(resolved, fallback: 0)
-      guard sanitizedResolved > 0 else {
-        return autoFarthestCornerRadius(center: center, canvasSize: canvasSize)
-      }
-
-      return sanitizedResolved
+      let resolved = sanitize(sanitizedFraction * min(width, height), fallback: 0)
+      return resolved > 0 ? resolved : autoFarthestCornerRadius(center: center, canvasSize: canvasSize)
     }
   }
 
-  private static func autoFarthestCornerRadius(
-    center: CGPoint,
-    canvasSize: CGSize,
-  ) -> Double {
-    let width = max(0, Double(canvasSize.width))
-    let height = max(0, Double(canvasSize.height))
-
+  private static func autoFarthestCornerRadius(center: CGPoint, canvasSize: CGSize) -> Double {
     let corners = [
       CGPoint(x: 0, y: 0),
-      CGPoint(x: CGFloat(width), y: 0),
-      CGPoint(x: 0, y: CGFloat(height)),
-      CGPoint(x: CGFloat(width), y: CGFloat(height)),
+      CGPoint(x: max(0, canvasSize.width), y: 0),
+      CGPoint(x: 0, y: max(0, canvasSize.height)),
+      CGPoint(x: max(0, canvasSize.width), y: max(0, canvasSize.height)),
     ]
-
-    var maximumDistance = 0.0
-    for corner in corners {
-      let deltaX = corner.x - center.x
-      let deltaY = corner.y - center.y
-      let distance = Double(hypot(deltaX, deltaY))
-      maximumDistance = max(maximumDistance, distance)
-    }
-    return maximumDistance
+    return corners.map { Double(hypot($0.x - center.x, $0.y - center.y)) }.max() ?? 0
   }
 
-  private static func normalizedPosition(
-    _ position: CGPoint,
-    canvasSize: CGSize,
-  ) -> PlacementModel.SteeringField.Point {
+  private static func normalizedPosition(_ position: CGPoint, canvasSize: CGSize) -> PlacementModel.SteeringField
+    .Point {
     let x = canvasSize.width > 0 ? Double(position.x / canvasSize.width) : 0
     let y = canvasSize.height > 0 ? Double(position.y / canvasSize.height) : 0
-    return PlacementModel.SteeringField.Point(
-      x: clamp(x, min: 0, max: 1),
-      y: clamp(y, min: 0, max: 1),
-    )
+    return PlacementModel.SteeringField.Point(x: clamp(x, min: 0, max: 1), y: clamp(y, min: 0, max: 1))
   }
 
-  private static func normalizedFieldPoint(
-    _ point: PlacementModel.SteeringField.Point,
-  ) -> PlacementModel.SteeringField.Point {
+  private static func normalizedFieldPoint(_ point: PlacementModel.SteeringField.Point) -> PlacementModel.SteeringField
+    .Point {
     PlacementModel.SteeringField.Point(
       x: clamp(sanitize(point.x, fallback: 0), min: 0, max: 1),
       y: clamp(sanitize(point.y, fallback: 0), min: 0, max: 1),
     )
   }
 
-  private static func pointFromNormalized(
-    _ point: PlacementModel.SteeringField.Point,
-    canvasSize: CGSize,
-  ) -> CGPoint {
-    let width = max(0, canvasSize.width)
-    let height = max(0, canvasSize.height)
-    return CGPoint(
-      x: CGFloat(point.x) * width,
-      y: CGFloat(point.y) * height,
-    )
+  private static func pointFromNormalized(_ point: PlacementModel.SteeringField.Point, canvasSize: CGSize) -> CGPoint {
+    CGPoint(x: CGFloat(point.x) * max(0, canvasSize.width), y: CGFloat(point.y) * max(0, canvasSize.height))
   }
 
-  private static func easedProgress(
-    _ progress: Double,
-    easing: PlacementModel.SteeringField.Easing,
-  ) -> Double {
+  private static func easedProgress(_ progress: Double, easing: PlacementModel.SteeringField.Easing) -> Double {
     switch easing {
-    case .linear:
-      return progress
-    case .smoothStep:
-      return progress * progress * (3 - 2 * progress)
-    case .easeIn:
-      return progress * progress
-    case .easeOut:
-      return 1 - (1 - progress) * (1 - progress)
+    case .linear: return progress
+    case .smoothStep: return progress * progress * (3 - 2 * progress)
+    case .easeIn: return progress * progress
+    case .easeOut: return 1 - (1 - progress) * (1 - progress)
     case .easeInOut:
-      if progress < 0.5 {
-        return 4 * progress * progress * progress
-      } else {
-        let value = -2 * progress + 2
-        return 1 - (value * value * value) / 2
-      }
+      if progress < 0.5 { return 4 * progress * progress * progress }
+      let v = -2 * progress + 2
+      return 1 - (v * v * v) / 2
     }
   }
 
