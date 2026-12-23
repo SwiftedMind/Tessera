@@ -40,6 +40,7 @@ struct OrganicClearanceField {
     maskContains: ((CGPoint) -> Bool)?,
     maskConstraintMode: ShapePlacementMaskConstraint.Mode,
     pinnedColliders: [ShapePlacementEngine.PlacedCollider],
+    maximumClearance: ((CGPoint) -> CGFloat)? = nil,
     minimumLiveClearance: CGFloat,
     maximumTrackableRadius: CGFloat,
   ) {
@@ -148,6 +149,16 @@ struct OrganicClearanceField {
         for idx in 0..<totalCells where inside[idx] == false {
           gridClearance[idx] = -1
         }
+      }
+    }
+
+    if let maximumClearance {
+      for index in 0..<totalCells where gridClearance[index] > 0 {
+        let center = CGPoint(
+          x: CGFloat((Float(index % resolvedW) + 0.5) * cellWidth),
+          y: CGFloat((Float(index / resolvedW) + 0.5) * cellHeight),
+        )
+        gridClearance[index] = min(gridClearance[index], Float(maximumClearance(center)))
       }
     }
 

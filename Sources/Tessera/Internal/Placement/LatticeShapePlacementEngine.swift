@@ -119,7 +119,11 @@ enum LatticeShapePlacementEngine {
     }
     let wrapOffsets = ShapePlacementWrapping.wrapOffsets(for: size, edgeBehavior: edgeBehavior)
     let maskContains = alphaMask.map { PlacementMaskContainment.containsFunction(for: $0) }
-    let symmetryCopies = configuration.symmetry.transforms(spread: configuration.symmetrySpread)
+    let symmetryCopies = configuration.symmetry.copies(
+      spread: configuration.symmetrySpread,
+      cellSize: resolvedGrid.cellSize,
+      hasCenteredSites: configuration.geometry.hasCenteredSites,
+    )
     let symmetryScale = configuration.symmetry == .none ? 1.0 : configuration.symmetryScale
 
     var placed: [PlacedSymbolDescriptor] = []
@@ -203,8 +207,8 @@ enum LatticeShapePlacementEngine {
         diagnostics?.placementOuterAttempts += 1
 
         var position = CGPoint(
-          x: siteCenterInCanvas.x + CGFloat(copy.dx) * resolvedGrid.cellSize.width * CGFloat(site.scaleMultiplier),
-          y: siteCenterInCanvas.y + CGFloat(copy.dy) * resolvedGrid.cellSize.height * CGFloat(site.scaleMultiplier),
+          x: siteCenterInCanvas.x + copy.offset.x * CGFloat(site.scaleMultiplier),
+          y: siteCenterInCanvas.y + copy.offset.y * CGFloat(site.scaleMultiplier),
         )
         if edgeBehavior == .seamlessWrapping {
           position = ShapePlacementWrapping.wrappedPosition(position, in: size)
@@ -230,16 +234,16 @@ enum LatticeShapePlacementEngine {
         )
         let steeredRotOffsetRadians = (rotationOffsetEvaluator?
           .transformValue(at: position, for: renderSymbol.id) ?? 0) * Double.pi / 180
-        let copyRotationRadians = copy.rotationDegrees * Double.pi / 180
-        var finalRotationRadians = baseSiteRotationRadians * steeredRotMultiplier +
-          copyRotationRadians + steeredRotOffsetRadians
+        var finalRotationRadians = copy.operation.apply(
+          toRotation: baseSiteRotationRadians * steeredRotMultiplier,
+        ) + steeredRotOffsetRadians
         if let align = configuration.steering.alignToFlow, let flowEval = alignmentFieldEvaluator {
           let flowAngle = flowEval.gradientAngle(at: position) + align.offset.radians
           finalRotationRadians = finalRotationRadians * (1 - align.strength) + flowAngle * align.strength
         }
 
-        let finalFlipX = (site.flipX != cellRuleFlip.flipX) != copy.flipX
-        let finalFlipY = (site.flipY != cellRuleFlip.flipY) != copy.flipY
+        let finalFlipX = (site.flipX != cellRuleFlip.flipX) != copy.operation.flipX
+        let finalFlipY = (site.flipY != cellRuleFlip.flipY) != copy.operation.flipY
         let scaleX: CGFloat = finalFlipX ? -1 : 1
         let scaleY: CGFloat = finalFlipY ? -1 : 1
         let opacity = max(0, min(1, opacityEvaluator?.value(at: position) ?? 1))

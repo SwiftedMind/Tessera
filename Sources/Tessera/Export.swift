@@ -58,6 +58,8 @@ public enum RenderError: Error, Equatable {
   case snapshotFingerprintMismatch
   /// Mosaic configuration is invalid and cannot be rendered.
   case invalidMosaicConfiguration
+  /// The artwork contains something this vector format can't hold, such as a photo or a soft mask.
+  case unsupportedVectorArtwork
 }
 
 /// Export file format.
@@ -101,6 +103,7 @@ public struct ExportOptions {
   }
 }
 
+@MainActor
 public extension Tessera {
   /// Exports Tessera output in the requested format.
   ///
@@ -116,7 +119,6 @@ public extension Tessera {
   ///     options: .init(directory: outputDir, fileName: "pattern")
   ///   )
   /// ```
-  @MainActor
   @discardableResult
   func export(
     _ format: ExportFormat,

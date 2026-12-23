@@ -878,18 +878,7 @@ struct SnapshotPlacementCanvasView: View {
             )
             if let tint = placedSymbol.tint { symbolContext.applyPlacementTint(tint) }
             if let vectorSym {
-              let instanceCtx = SymbolPlacementContext(
-                variantIndex: placedSymbol.occurrenceIndex,
-                seed: placedSymbol.instanceSeed,
-                morphProgress: placedSymbol.hasMorphField ? placedSymbol.morphProgress : nil,
-                colorProgress: placedSymbol.hasColorField ? placedSymbol.colorProgress : nil,
-                time: placedSymbol.animationTime,
-                normalizedPosition: CGPoint(
-                  x: drawSize.width > 0 ? placedSymbol.position.x / drawSize.width : 0.5,
-                  y: drawSize.height > 0 ? placedSymbol.position.y / drawSize.height : 0.5,
-                ),
-              )
-              if let graphic = vectorSym.resolvedVectorGraphic(for: instanceCtx) {
+              if let graphic = vectorSym.resolvedVectorGraphic(for: placedSymbol.context(in: drawSize)) {
                 graphic.draw(in: &symbolContext)
               }
             } else if let symbol = resolvedSymbol {

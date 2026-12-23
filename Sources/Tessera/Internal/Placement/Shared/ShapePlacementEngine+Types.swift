@@ -244,6 +244,15 @@ extension ShapePlacementEngine.PlacementSymbolDescriptor {
     )
   }
 
+  func scaled(by factor: Double) -> Self {
+    var copy = self
+    if let range = renderDescriptor?.resolvedScaleRange {
+      copy.renderDescriptor?.resolvedScaleRange = range.lowerBound * factor...range.upperBound * factor
+    }
+    copy.choices = choices.map { $0.scaled(by: factor) }
+    return copy
+  }
+
   var allowedRotationRangeDegrees: ClosedRange<Double> {
     renderDescriptor?.allowedRotationRangeDegrees ?? 0...0
   }

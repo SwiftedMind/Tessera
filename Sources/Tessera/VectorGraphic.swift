@@ -97,6 +97,14 @@ public struct VectorGraphic: Hashable, Sendable {
       }
     }
 
+    var isVisible: Bool {
+      switch self {
+      case let .solid(color, _): color.alpha > 0.01
+      case let .linearGradient(stops, _, _): stops.contains { $0.color.alpha > 0.01 }
+      case let .radialGradient(stops, _, _, _): stops.contains { $0.color.alpha > 0.01 }
+      }
+    }
+
     /// Returns a recolored copy using a palette mapping by `InkRole`.
     public func recolored(using palette: [InkRole: RGBA]) -> Self {
       switch self {
@@ -286,15 +294,7 @@ public struct VectorGraphic: Hashable, Sendable {
 
     /// Serializes to an SVG `d="..."` attribute string with compact formatting.
     public func svgPathData(precision: Int = 2) -> String {
-      func fmt(_ v: CGFloat) -> String {
-        let rounded = (Double(v) * pow(10, Double(precision))).rounded() / pow(10, Double(precision))
-        if abs(rounded - rounded.rounded()) < 1e-6 {
-          return String(Int(rounded.rounded()))
-        }
-        return String(format: "%.\(precision)f", rounded)
-          .replacingOccurrences(of: #"0+$"#, with: "", options: .regularExpression)
-          .replacingOccurrences(of: #"\.$"#, with: "", options: .regularExpression)
-      }
+      func fmt(_ value: CGFloat) -> String { SVGNumber.format(value, precision: precision) }
       var parts: [String] = []
       parts.reserveCapacity(commands.count)
       for command in commands {
@@ -435,6 +435,99 @@ public struct VectorGraphic: Hashable, Sendable {
     return combined
   }
 
+  /// The area this graphic paints, which can reach past `size`.
+  func inkBounds() -> CGRect {
+    func bounds(_ element: Element) -> CGRect {
+      switch element {
+      case let .shape(path, _, _, stroke, _, _):
+        let reach = (stroke?.lineWidth ?? 0) * (stroke?.lineJoin == .miter ? 2 : 0.71)
+        return path.makeCGPath().boundingBoxOfPath.insetBy(dx: -reach, dy: -reach)
+      case let .group(translation, rotation, scaleX, scaleY, _, _, clipPath, children):
+        var area = children.map(bounds).reduce(CGRect.null) { $0.union($1) }
+        if let clipPath { area = area.intersection(clipPath.makeCGPath().boundingBoxOfPath) }
+        return area.applying(
+          CGAffineTransform(translationX: translation.x, y: translation.y).rotated(by: rotation)
+            .scaledBy(x: scaleX, y: scaleY),
+        )
+      }
+    }
+    return elements.map(bounds).reduce(CGRect.null) { $0.union($1) }
+  }
+
+  /// Everything this graphic paints as one filled shape, including the width of its lines. Every outer edge winds the
+  /// same way, so overlapping outlines can be joined without cancelling each other out.
+  func inkOutline() -> CGPath? {
+    func outline(_ elements: [Element]) -> CGMutablePath {
+      let ink = CGMutablePath()
+      for element in elements {
+        switch element {
+        case let .shape(vectorPath, fill, eoFill, stroke, opacity, _):
+          guard opacity > 0.01 else { continue }
+
+          let path = vectorPath.makeCGPath()
+          if let fill, fill.isVisible { ink.addPath(path.normalized(using: eoFill ? .evenOdd : .winding)) }
+          if let stroke, stroke.lineWidth > 0, stroke.paint.isVisible {
+            let dashed = stroke.dash.isEmpty ? path : path.copy(
+              dashingWithPhase: stroke.dashPhase,
+              lengths: stroke.dash,
+            )
+            ink.addPath(dashed.copy(
+              strokingWithWidth: stroke.lineWidth,
+              lineCap: stroke.lineCap.cgCap,
+              lineJoin: stroke.lineJoin.cgJoin,
+              miterLimit: stroke.miterLimit,
+            ).normalized(using: .winding))
+          }
+        case let .group(translation, rotation, scaleX, scaleY, opacity, _, clipPath, children):
+          guard opacity > 0.01 else { continue }
+
+          var content: CGPath = outline(children)
+          if let clipPath { content = content.intersection(clipPath.makeCGPath(), using: .winding) }
+          let transform = CGAffineTransform(translationX: translation.x, y: translation.y)
+            .rotated(by: rotation)
+            .scaledBy(x: scaleX, y: scaleY)
+          ink.addPath(content, transform: transform)
+        }
+      }
+      return ink
+    }
+    let ink = outline(elements)
+    return ink.isEmpty ? nil : ink
+  }
+
+  /// Returns a copy with every color replaced, without modifying geometry.
+  func mappingColors(_ transform: (RGBA, InkRole?) -> RGBA) -> Self {
+    func mapped(_ paint: Paint) -> Paint {
+      switch paint {
+      case let .solid(color, role):
+        .solid(transform(color, role), role: role)
+      case let .linearGradient(stops, start, end):
+        .linearGradient(stops: stops.map(mapped), start: start, end: end)
+      case let .radialGradient(stops, center, startRadius, endRadius):
+        .radialGradient(stops: stops.map(mapped), center: center, startRadius: startRadius, endRadius: endRadius)
+      }
+    }
+    func mapped(_ stop: Paint.GradientStop) -> Paint.GradientStop {
+      .init(color: transform(stop.color, stop.role), location: stop.location, role: stop.role)
+    }
+    func mapped(_ element: Element) -> Element {
+      switch element {
+      case let .shape(path, fill, eoFill, stroke, opacity, blendMode):
+        var stroke = stroke
+        if let paint = stroke?.paint { stroke?.paint = mapped(paint) }
+        return .shape(
+          path: path, fill: fill.map(mapped), eoFill: eoFill, stroke: stroke, opacity: opacity, blendMode: blendMode,
+        )
+      case let .group(translation, rotation, scaleX, scaleY, opacity, blendMode, clipPath, children):
+        return .group(
+          translation: translation, rotationRadians: rotation, scaleX: scaleX, scaleY: scaleY, opacity: opacity,
+          blendMode: blendMode, clipPath: clipPath, children: children.map(mapped),
+        )
+      }
+    }
+    return Self(size: size, elements: elements.map(mapped), anchors: anchors)
+  }
+
   /// Automatically derives a tight convex-hull `CollisionShape` from the vector paths.
   public func derivedCollisionShape(flatness: CGFloat = 1.5) -> CollisionShape {
     let points = flattenedBoundaryPoints(flatness: flatness)
@@ -518,7 +611,14 @@ public struct VectorGraphic: Hashable, Sendable {
       ctx.rotate(by: .radians(rotation))
       ctx.scaleBy(x: sx, y: sy)
       if let clipPath { ctx.clip(to: clipPath.makeSwiftUIPath()) }
-      for child in children { draw(element: child, in: &ctx, filteringRole: filteringRole) }
+      if children.count > 1, opacity < 1 || blendMode != .normal {
+        // Fade or blend the finished group, so overlapping children don't show through each other.
+        ctx.drawLayer { layer in
+          for child in children { draw(element: child, in: &layer, filteringRole: filteringRole) }
+        }
+      } else {
+        for child in children { draw(element: child, in: &ctx, filteringRole: filteringRole) }
+      }
     }
   }
 
@@ -585,7 +685,10 @@ public struct VectorGraphic: Hashable, Sendable {
         cg.addPath(clipPath.makeCGPath())
         cg.clip()
       }
+      let isLayer = children.count > 1 && (opacity < 1 || blendMode != .normal)
+      if isLayer { cg.beginTransparencyLayer(auxiliaryInfo: nil) }
       for child in children { draw(element: child, in: cg, filteringRole: filteringRole) }
+      if isLayer { cg.endTransparencyLayer() }
       cg.restoreGState()
     }
   }

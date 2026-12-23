@@ -57,7 +57,7 @@ struct MosaicPlacementPlanner {
       baseAllowedMask: maskPreparation.baseAllowedMask,
     )
     try Task.checkCancellation()
-    let additionalLayers = try placeAdditionalLayers(
+    let additionalLayers = try await placeAdditionalLayers(
       edgeBehavior: edgeBehavior,
       resolvedRegion: resolvedRegion,
       baseAllowedMask: maskPreparation.baseAllowedMask,
@@ -143,7 +143,7 @@ struct MosaicPlacementPlanner {
         )
       }
     try Task.checkCancellation()
-    let rebuiltLayers = try placeAdditionalLayers(
+    let rebuiltLayers = try await placeAdditionalLayers(
       edgeBehavior: edgeBehavior,
       resolvedRegion: resolvedRegion,
       baseAllowedMask: maskPreparation.baseAllowedMask,
@@ -705,25 +705,18 @@ private extension MosaicPlacementPlanner {
 
     let placementDiagnostics = ShapePlacementCollision.Diagnostics()
     var generator = SeededGenerator(seed: seed(for: resolved.placement))
-    var placed = ShapePlacementEngine.placeSymbolDescriptors(
+    let placed = ShapePlacementEngine.placeSymbolDescriptors(
       in: inputs.resolvedSize,
       symbolDescriptors: symbolDescriptors,
       pinnedSymbolDescriptors: pinnedSymbolDescriptors,
       edgeBehavior: edgeBehavior,
       placement: resolved.placement,
+      symmetry: inputs.pattern.symmetry,
       region: resolvedRegion,
       alphaMask: baseAllowedMask,
       randomGenerator: &generator,
       diagnostics: placementDiagnostics,
     )
-    if inputs.pattern.symmetry.isEnabled {
-      placed = LayerSymmetryEngine.expand(
-        placements: placed,
-        symmetry: inputs.pattern.symmetry,
-        tileSize: inputs.resolvedSize,
-        edgeBehavior: edgeBehavior,
-      )
-    }
 
     let normalizedPlacements = makeSnapshotPlacements(
       from: placed,
@@ -751,7 +744,7 @@ private extension MosaicPlacementPlanner {
     resolvedRegion: TesseraResolvedPolygonRegion?,
     baseAllowedMask: (any PlacementMask)?,
     basePlacedDescriptors: [ShapePlacementEngine.PlacedSymbolDescriptor],
-  ) throws -> [SnapshotPatternLayer] {
+  ) async throws -> [SnapshotPatternLayer] {
     guard inputs.pattern.additionalLayers.isEmpty == false else { return [] }
 
     let basePinned = makePinnedSymbolDescriptors(
@@ -766,7 +759,7 @@ private extension MosaicPlacementPlanner {
         position: offsetPosition(descriptor.position, by: inputs.pattern.offset, edgeBehavior: edgeBehavior),
         rotationRadians: descriptor.rotationRadians,
         scale: descriptor.scale,
-        collisionShape: descriptor.collisionShape,
+        collisionShape: descriptor.drawnCollisionShape,
       )
     }
 
@@ -808,6 +801,7 @@ private extension MosaicPlacementPlanner {
           pinnedSymbolDescriptors: basePinned,
           edgeBehavior: edgeBehavior,
           placement: resolved.placement,
+          symmetry: layer.symmetry,
           region: resolvedRegion,
           alphaMask: baseAllowedMask,
           randomGenerator: &generator,
@@ -815,8 +809,9 @@ private extension MosaicPlacementPlanner {
         if case let .clipToPreviousLayer(targetID) = layer.interaction {
           let target = targetID.flatMap { id in previousLayers.first(where: { $0.id == id }) } ?? previousLayers.last
           if let target {
-            clipMaskPath = Self.buildCombinedClipPath(
+            clipMaskPath = await Self.buildCombinedClipPath(
               symbols: target.symbols,
+              outlines: Self.inkOutlines(of: target.symbols, placements: target.placements),
               placements: target.placements,
               offset: target.offset,
               tileSize: inputs.resolvedSize,
@@ -832,6 +827,7 @@ private extension MosaicPlacementPlanner {
           pinnedSymbolDescriptors: basePinned + accumulatedObstacles,
           edgeBehavior: edgeBehavior,
           placement: resolved.placement,
+          symmetry: layer.symmetry,
           region: resolvedRegion,
           alphaMask: baseAllowedMask,
           randomGenerator: &generator,
@@ -845,14 +841,10 @@ private extension MosaicPlacementPlanner {
           edgeBehavior: edgeBehavior,
           seed: seed(for: resolved.placement),
         )
-      }
-
-      if layer.symmetry.isEnabled {
         placed = LayerSymmetryEngine.expand(
           placements: placed,
           symmetry: layer.symmetry,
           tileSize: inputs.resolvedSize,
-          edgeBehavior: edgeBehavior,
         )
       }
 
@@ -863,7 +855,7 @@ private extension MosaicPlacementPlanner {
           position: offsetPosition(descriptor.position, by: layer.offset, edgeBehavior: edgeBehavior),
           rotationRadians: descriptor.rotationRadians,
           scale: descriptor.scale,
-          collisionShape: descriptor.collisionShape,
+          collisionShape: descriptor.drawnCollisionShape,
         )
       })
 
@@ -968,9 +960,30 @@ private extension MosaicPlacementPlanner {
     return placed
   }
 
+  private struct OutlineKey: Hashable {
+    var symbolID: UUID
+    var isMirrored: Bool
+  }
+
+  /// The ink of every symbol `placements` draws, for clipping another layer to it.
+  @MainActor
+  static func inkOutlines(
+    of symbols: [Symbol],
+    placements: [ShapePlacementEngine.PlacedSymbolDescriptor],
+  ) -> [UUID: VectorGraphic.VectorPath] {
+    let used = Set(placements.map(\.renderSymbolId))
+    return symbols.renderableLeafLookupByID.filter { used.contains($0.key) }.compactMapValues { symbol in
+      (symbol.resolvedVectorGraphic()?.inkOutline() ?? ArtworkRecorder.outline(of: symbol.makeView()))
+        .map(VectorGraphic.VectorPath.init(cgPath:))
+    }
+  }
+
   /// Builds a combined toroidal `CGPath` silhouette of an upstream layer for `.clipToPreviousLayer`.
+  ///
+  /// Symbols without an outline, such as photos, use their collision shape.
   static func buildCombinedClipPath(
     symbols: [Symbol],
+    outlines: [UUID: VectorGraphic.VectorPath],
     placements: [ShapePlacementEngine.PlacedSymbolDescriptor],
     offset: CGSize,
     tileSize: CGSize,
@@ -980,46 +993,38 @@ private extension MosaicPlacementPlanner {
 
     let leavesByID = symbols.renderableLeafLookupByID
     let wrapOffsets = ShapePlacementWrapping.wrapOffsets(for: tileSize, edgeBehavior: edgeBehavior)
+    let tile = CGRect(origin: .zero, size: tileSize)
     let combined = CGMutablePath()
-    var localPaths: [UUID: CGPath] = [:]
+    var localPaths: [OutlineKey: CGPath] = [:]
+
+    // Mirroring reverses a path's direction, which would punch a hole where two copies overlap. Undo it up front.
+    func localPath(for leaf: Symbol, isMirrored: Bool) -> CGPath {
+      let key = OutlineKey(symbolID: leaf.id, isMirrored: isMirrored)
+      if let cached = localPaths[key] { return cached }
+
+      let outline = outlines[leaf.id]?.makeCGPath() ?? leaf.collisionShape.outline
+      var mirror = CGAffineTransform(scaleX: -1, y: 1)
+      let path = isMirrored
+        ? (outline.copy(using: &mirror) ?? outline).normalized(using: .winding) : outline
+      localPaths[key] = path
+      return path
+    }
 
     for placement in placements where placement.opacity > 0 {
       guard let leaf = leavesByID[placement.renderSymbolId] else { continue }
 
-      let localPath: CGPath
-      if let cached = localPaths[leaf.id] {
-        localPath = cached
-      } else if let graphic = leaf.resolvedVectorGraphic() {
-        localPath = graphic.combinedCGPath()
-        localPaths[leaf.id] = localPath
-      } else {
-        let p = CGMutablePath()
-        switch leaf.collisionShape {
-        case let .circle(c, r):
-          p.addEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2))
-        case let .rectangle(c, s):
-          p.addRect(CGRect(x: c.x - s.width * 0.5, y: c.y - s.height * 0.5, width: s.width, height: s.height))
-        default:
-          for poly in CollisionMath.polygonPointSets(for: leaf.collisionShape) where poly.count >= 3 {
-            p.move(to: poly[0])
-            for pt in poly.dropFirst() { p.addLine(to: pt) }
-            p.closeSubpath()
-          }
-        }
-        localPath = p
-        localPaths[leaf.id] = localPath
-      }
-
+      let isMirrored = placement.scaleX * placement.scaleY < 0
+      let path = localPath(for: leaf, isMirrored: isMirrored)
       for wrap in wrapOffsets {
         var transform = CGAffineTransform(
           translationX: placement.position.x + offset.width + wrap.x,
           y: placement.position.y + offset.height + wrap.y,
         )
         .rotated(by: placement.rotationRadians)
-        .scaledBy(x: placement.scale * placement.scaleX, y: placement.scale * placement.scaleY)
-        if let transformed = localPath.copy(using: &transform) {
-          combined.addPath(transformed)
-        }
+        .scaledBy(x: placement.scale * placement.scaleX * (isMirrored ? -1 : 1), y: placement.scale * placement.scaleY)
+        guard path.boundingBoxOfPath.applying(transform).intersects(tile) else { continue }
+
+        combined.addPath(path, transform: transform)
       }
     }
     return combined.isEmpty ? nil : combined
@@ -1965,5 +1970,25 @@ enum TesseraFingerprintBuilder {
         }
       }
     }
+  }
+}
+
+private extension CollisionShape {
+  var outline: CGPath {
+    let path = CGMutablePath()
+    switch self {
+    case let .circle(center, radius):
+      path.addEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+    case let .rectangle(center, size):
+      path.addRect(CGRect(
+        x: center.x - size.width * 0.5, y: center.y - size.height * 0.5, width: size.width, height: size.height,
+      ))
+    default:
+      for polygon in CollisionMath.polygonPointSets(for: self) where polygon.count >= 3 {
+        path.addLines(between: polygon)
+        path.closeSubpath()
+      }
+    }
+    return path
   }
 }

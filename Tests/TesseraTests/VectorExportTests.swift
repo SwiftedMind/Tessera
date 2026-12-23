@@ -1,0 +1,160 @@
+// By Dennis Müller
+
+import CoreGraphics
+import Foundation
+import SwiftUI
+@testable import Tessera
+import Testing
+
+@MainActor
+struct VectorExportTests {
+  private let size = CGSize(width: 200, height: 200)
+
+  private func symbol(_ view: some View) -> TesseraSymbol {
+    TesseraSymbol(allowedRotationRange: .zero ... .zero, collisionShape: .circle(center: .zero, radius: 20)) {
+      view.frame(width: 40, height: 40)
+    }
+  }
+
+  private func snapshot(_ symbols: [TesseraSymbol], layers: [PatternLayer] = []) async throws -> TesseraSnapshot {
+    try await TesseraRenderer(Pattern(
+      symbols: symbols,
+      placement: .grid(columns: 4, rows: 4, symbolOrder: .rowMajor, seed: 1),
+      additionalLayers: layers,
+    )).makeSnapshot(mode: .tile(size: size), seed: .fixed(1))
+  }
+
+  private func count(_ text: String, in markup: String) -> Int {
+    markup.components(separatedBy: text).count - 1
+  }
+
+  private func temporaryURL() -> URL {
+    FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).pdf")
+  }
+
+  private func pixels(of page: CGPDFPage, blendMode: CGBlendMode = .normal, onto base: [UInt8]? = nil) -> [UInt8] {
+    let width = Int(size.width), height = Int(size.height)
+    var bytes = base ?? [UInt8](repeating: 255, count: width * height * 4)
+    bytes.withUnsafeMutableBytes { buffer in
+      let context = CGContext(
+        data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue,
+      )!
+      context.setBlendMode(blendMode)
+      context.beginTransparencyLayer(auxiliaryInfo: nil)
+      context.drawPDFPage(page)
+      context.endTransparencyLayer()
+    }
+    return bytes
+  }
+
+  @Test
+  func `SVG keeps every copy and every color of a mixed design`() async throws {
+    let dot = TesseraSymbol.vector(graphic: VectorGraphic(size: CGSize(width: 30, height: 30), elements: [
+      .shape(
+        path: .ellipse(in: CGRect(x: -15, y: -15, width: 30, height: 30)),
+        fill: .solid(.init(red: 0, green: 0.4, blue: 0.4), role: .primary),
+      ),
+    ]))
+    let other = TesseraSymbol.vector(graphic: VectorGraphic(size: CGSize(width: 30, height: 30), elements: [
+      .shape(
+        path: .ellipse(in: CGRect(x: -15, y: -15, width: 30, height: 30)),
+        fill: .solid(.init(red: 0.8, green: 0.2, blue: 0.2), role: .primary),
+      ),
+    ]))
+    let drawn = symbol(Rectangle().fill(Color(red: 0.2, green: 0.2, blue: 0.8)))
+    let shadow = symbol(Circle().fill(.red).padding(8).shadow(radius: 4))
+    let snapshot = try await snapshot([dot, other, drawn, shadow])
+    let svg = try #require(TesseraVectorExporter.exportSVG(snapshot: snapshot))
+    for motif in 1...3 { #expect(count("href=\"#sym-\(motif)\"", in: svg) == 4) }
+    // The soft shadow also reaches into neighboring tiles.
+    #expect(count("href=\"#sym-4\"", in: svg) >= 4)
+    #expect(count("<image", in: svg) == 1)
+    for color in ["#006666", "#cc3333", "#3333cc"] { #expect(count(",\(color))", in: svg) == 1) }
+    // Two colors may never share one custom property.
+    #expect(Set(["#006666", "#cc3333", "#3333cc"].compactMap { color in
+      svg.range(of: "--tessera-ink-[0-9]+:\(color)", options: .regularExpression).map { svg[$0].prefix(16) }
+    }).count == 3)
+  }
+
+  @Test
+  func `Ink plates printed on top of each other rebuild the artwork`() async throws {
+    let layered = ZStack {
+      Circle().fill(Color(red: 1, green: 0.8, blue: 0))
+      Rectangle().fill(Color(red: 0, green: 0.3, blue: 0.7)).padding(10)
+      Circle().fill(.white).padding(15)
+    }
+    let snapshot = try await snapshot([symbol(layered), symbol(Circle().fill(Color(red: 1, green: 0.8, blue: 0)))])
+    let artworkURL = temporaryURL(), platesURL = temporaryURL()
+    defer {
+      try? FileManager.default.removeItem(at: artworkURL)
+      try? FileManager.default.removeItem(at: platesURL)
+    }
+    _ = try TesseraVectorExporter.exportDirectPDF(snapshot: snapshot, to: artworkURL)
+    _ = try TesseraVectorExporter.exportInkPlatesPDF(
+      snapshot: snapshot, to: platesURL, options: .init(includeCropMarks: false),
+    )
+    let artwork = try #require(CGPDFDocument(artworkURL as CFURL)?.page(at: 1))
+    let plates = try #require(CGPDFDocument(platesURL as CFURL))
+    #expect(plates.numberOfPages == 2)
+
+    var print = [UInt8](repeating: 255, count: Int(size.width * size.height) * 4)
+    for number in 1...plates.numberOfPages {
+      print = try pixels(of: #require(plates.page(at: number)), blendMode: .multiply, onto: print)
+    }
+    let wrong = zip(pixels(of: artwork), print).count { abs(Int($0) - Int($1)) > 60 }
+    #expect(Double(wrong) < Double(print.count) * 0.01)
+  }
+
+  @Test
+  func `Ink plates refuse pictures`() async throws {
+    let snapshot = try await snapshot([symbol(Circle().fill(.red).padding(8).shadow(radius: 4))])
+    #expect(throws: RenderError.unsupportedVectorArtwork) {
+      try TesseraVectorExporter.exportInkPlatesPDF(snapshot: snapshot, to: temporaryURL())
+    }
+  }
+
+  @Test
+  func `Animated SVG moves copies without losing their place`() async throws {
+    let snapshot = try await snapshot([symbol(Circle().fill(.red))])
+    let swaying = try #require(TesseraKineticExporter.exportAnimatedSVG(snapshot: snapshot, motion: .sway()))
+    #expect(count("<g transform=\"translate(", in: swaying) >= 16)
+    #expect(count("<g class=\"tessera-sway\" style=\"animation-delay:-", in: swaying) >= 16)
+    #expect(count("prefers-reduced-motion", in: swaying) == 1)
+
+    let drifting = try #require(TesseraKineticExporter.exportAnimatedSVG(snapshot: snapshot, motion: .drift()))
+    #expect(drifting.contains("<use href=\"#base-tile\" x=\"-200\" y=\"0\"/>"))
+  }
+
+  @Test
+  func `Lottie draws the artwork in front of the paper`() async throws {
+    let snapshot = try await snapshot([symbol(Rectangle().fill(Color(red: 0.2, green: 0.4, blue: 0.8)))])
+    let data = try TesseraKineticExporter.exportLottieJSON(
+      snapshot: snapshot, motion: .kaleidoscopeTurn(), backgroundColor: .init(red: 1, green: 1, blue: 0.9),
+    )
+    let document = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let layers = try #require(document["layers"] as? [[String: Any]])
+    #expect(layers.map { $0["nm"] as? String } == ["base", "Paper"])
+    let assets = try #require(document["assets"] as? [[String: Any]])
+    #expect(assets.map { $0["id"] as? String } == ["motif-1", "base"])
+    #expect((assets[1]["layers"] as? [Any])?.count ?? 0 >= 16)
+    #expect(String(decoding: data, as: UTF8.self).contains("[0.2,0.4,0.8,1]"))
+  }
+
+  @Test
+  func `Filling shapes below follows their ink`() async throws {
+    let ring = symbol(Circle().stroke(.red, lineWidth: 8).padding(4))
+    let filler = symbol(Rectangle().fill(.blue))
+    let snapshot = try await snapshot([ring], layers: [
+      PatternLayer(
+        symbols: [filler],
+        placement: .grid(columns: 5, rows: 5, seed: 1),
+        interaction: .clipToPreviousLayer(),
+      ),
+    ])
+    let clip = try #require(snapshot.renderModel.additionalLayers[0].clipMaskPath)
+    let center = snapshot.renderModel.basePlacements[0].position
+    #expect(!clip.contains(center))
+    #expect(clip.contains(CGPoint(x: center.x + 16, y: center.y)))
+  }
+}

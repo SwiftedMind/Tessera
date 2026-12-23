@@ -33,6 +33,76 @@ public indirect enum PatternMotion: Hashable, Sendable {
   case composite([PatternMotion])
 }
 
+extension PatternMotion {
+  /// How one copy moves in place.
+  struct Pose {
+    var rotation = 0.0
+    var scale: CGFloat = 1
+    var opacity = 1.0
+  }
+
+  /// The copy's movement at loop time `t` (`0...1`, both ends included), given its position in the tile.
+  func pose(at t: Double, for position: CGPoint, index: Int) -> Pose {
+    let u = Double(position.x), v = Double(position.y)
+    var pose = Pose()
+    switch self {
+    case .still, .drift, .bloomWave, .colorTide:
+      break
+    case let .breathe(amplitude, fx, fy):
+      pose.scale = max(0.05, 1 + amplitude * sin(2 * .pi * (fx * u + fy * v - t)))
+    case let .sway(angleDegrees, fx, fy):
+      pose.rotation = angleDegrees * .pi / 180 * sin(2 * .pi * (fx * u + fy * v - t))
+    case let .kaleidoscopeTurn(turns, alternates):
+      pose.rotation = (alternates && !index.isMultiple(of: 2) ? -1 : 1) * 2 * .pi * Double(turns) * t
+    case let .unfoldMotifByMotif(origin, overshoot):
+      let distance = hypot(u - Double(origin.x), v - Double(origin.y)) / 0.75
+      let progress = max(0, min(1, (t - min(0.55, distance * 0.45)) / 0.45))
+      // Critically damped spring-like pop with slight overshoot.
+      let eased = 1 - pow(1 - progress, 3) + sin(progress * .pi) * overshoot * (1 - progress)
+      pose.scale = max(0, eased)
+      pose.opacity = min(1, progress * 3)
+      pose.rotation = -(1 - progress) * 0.35
+    case let .composite(motions):
+      for motion in motions {
+        let next = motion.pose(at: t, for: position, index: index)
+        pose.scale *= next.scale
+        pose.rotation += next.rotation
+        pose.opacity *= next.opacity
+      }
+    }
+    return pose
+  }
+
+  /// Whole tiles traveled per loop.
+  var driftCycles: (x: Int, y: Int) {
+    switch self {
+    case let .drift(x, y): (x, y)
+    case let .composite(motions):
+      motions.map(\.driftCycles).reduce((0, 0)) { ($0.0 + $1.x, $0.1 + $1.y) }
+    default: (0, 0)
+    }
+  }
+
+  /// The most any copy grows during the loop.
+  var largestScale: CGFloat {
+    switch self {
+    case let .breathe(amplitude, _, _): 1 + abs(amplitude)
+    case let .unfoldMotifByMotif(_, overshoot): 1 + abs(overshoot)
+    case let .composite(motions): motions.reduce(1) { $0 * $1.largestScale }
+    case .still, .sway, .drift, .bloomWave, .colorTide, .kaleidoscopeTurn: 1
+    }
+  }
+
+  /// Whether the motion moves copies in place, as opposed to sliding the pattern or changing its artwork.
+  var movesInPlace: Bool {
+    switch self {
+    case .still, .drift, .bloomWave, .colorTide: false
+    case .breathe, .sway, .kaleidoscopeTurn, .unfoldMotifByMotif: true
+    case let .composite(motions): motions.contains(where: \.movesInPlace)
+    }
+  }
+}
+
 public extension TesseraSnapshot {
   /// Evaluates a kinetic frame of this snapshot at normalized time `t ∈ [0, 1)` (exact loop closure at `0` and `1`).
   func at(time: Double, motion: PatternMotion) -> TesseraSnapshot {
@@ -52,13 +122,6 @@ public extension TesseraSnapshot {
         switch m {
         case .still:
           break
-        case let .breathe(amplitude, fx, fy):
-          let phase = twoPi * (fx * u + fy * v - t)
-          let factor = max(0.05, 1 + amplitude * sin(phase))
-          p.scale *= CGFloat(factor)
-        case let .sway(angleDeg, fx, fy):
-          let phase = twoPi * (fx * u + fy * v - t)
-          p.rotationRadians += (angleDeg * Double.pi / 180) * sin(phase)
         case let .drift(cx, cy):
           let dx = CGFloat(Double(cx) * t) * sz.width
           let dy = CGFloat(Double(cy) * t) * sz.height
@@ -72,19 +135,11 @@ public extension TesseraSnapshot {
           let phase = twoPi * (fx * u + fy * v - t)
           p.colorProgress = 0.5 + 0.5 * sin(phase)
           p.hasColorField = true
-        case let .kaleidoscopeTurn(turns, alternate):
-          let sign = (alternate && !index.isMultiple(of: 2)) ? -1.0 : 1.0
-          p.rotationRadians += sign * twoPi * Double(turns) * t
-        case let .unfoldMotifByMotif(origin, overshoot):
-          let dist = hypot(u - Double(origin.x), v - Double(origin.y)) / 0.75
-          let start = min(0.55, dist * 0.45)
-          let span = 0.45
-          let localT = max(0, min(1, (t - start) / span))
-          // Critically damped spring-like pop with slight overshoot.
-          let eased = 1 - pow(1 - localT, 3) + sin(localT * Double.pi) * overshoot * (1 - localT)
-          p.scale *= CGFloat(max(0, eased))
-          p.opacity *= min(1, localT * 3)
-          p.rotationRadians -= (1 - min(1, localT)) * 0.35
+        case .breathe, .sway, .kaleidoscopeTurn, .unfoldMotifByMotif:
+          let pose = m.pose(at: t, for: CGPoint(x: u, y: v), index: index)
+          p.scale *= pose.scale
+          p.rotationRadians += pose.rotation
+          p.opacity *= pose.opacity
         case let .composite(motions):
           for sub in motions { applyOne(sub, to: &p, index: index) }
         }
@@ -307,147 +362,90 @@ public struct TesseraSnapshotTransition: Sendable {
   }
 }
 
+extension SVGWriter.Animation {
+  /// The CSS movements that make up `motion`, innermost first.
+  static func steps(of motion: PatternMotion) -> [Self] {
+    /// A cosine is an ease between its two ends. Shifting it a quarter turn lines it up with the sine in `pose`.
+    func wave(_ name: String, from low: String, to high: String, _ fx: Double, _ fy: Double) -> Self {
+      Self(
+        name: name,
+        keyframes: "0%,100%{transform:\(low)}50%{transform:\(high)}",
+        timing: "cubic-bezier(.3642,0,.6358,1)",
+        start: { (-(fx * Double($0.origin.x) + fy * Double($0.origin.y)) - 0.25, false) },
+      )
+    }
+    func text(_ value: Double) -> String { SVGNumber.format(value, precision: 3) }
+    switch motion {
+    case .still, .drift:
+      return []
+    case let .breathe(amplitude, fx, fy):
+      return [wave(
+        "tessera-breathe", from: "scale(\(text(max(0.05, 1 - amplitude))))", to: "scale(\(text(1 + amplitude)))", fx,
+        fy,
+      )]
+    case let .sway(degrees, fx, fy):
+      return [wave("tessera-sway", from: "rotate(\(text(-degrees))deg)", to: "rotate(\(text(degrees))deg)", fx, fy)]
+    case let .kaleidoscopeTurn(turns, alternates):
+      return [Self(
+        name: "tessera-turn",
+        keyframes: "to{transform:rotate(\(turns * 360)deg)}",
+        timing: "linear",
+        start: { (0, alternates && !($0.placement ?? 0).isMultiple(of: 2)) },
+      )]
+    case let .composite(motions):
+      return motions.flatMap(steps)
+    case .bloomWave, .colorTide, .unfoldMotifByMotif:
+      return [Self(
+        name: "tessera-pulse", keyframes: "0%,100%{opacity:1}50%{opacity:.78}", timing: "ease-in-out",
+        start: { _ in (0, false) },
+      )]
+    }
+  }
+}
+
 /// Native exporters for living kinetic patterns (Animated SVG, Lottie JSON, and 60 fps looping MP4/HEVC video).
 public enum TesseraKineticExporter {
-  /// Exports a lightweight, seamlessly looping CSS-animated SVG for vector-backed snapshots.
+  /// Exports a seamlessly looping SVG animated with CSS, or `nil` when the layout can't be expressed in SVG.
+  ///
+  /// Breathing, swaying, turning and drifting match `TesseraSnapshot.at(time:motion:)`. Motions that change the
+  /// artwork itself, such as a color tide, become a gentle pulse because CSS can't redraw a motif.
+  @MainActor
   public static func exportAnimatedSVG(
     snapshot: TesseraSnapshot,
     motion: PatternMotion,
     durationSeconds: Double = 4.0,
     backgroundColor: VectorGraphic.RGBA? = nil,
+    colorScheme: ColorScheme = .light,
   ) -> String? {
-    guard let baseSVG = TesseraVectorExporter.exportSVG(
-      snapshot: snapshot,
-      options: .init(backgroundColor: backgroundColor, emitCSSVariables: true),
-    ) else { return nil }
+    guard let scene = VectorScene(snapshot, colorScheme: colorScheme, motion: motion) else { return nil }
 
-    let dur = max(0.5, durationSeconds)
-    let animCSS: String
-    switch motion {
-    case .still:
-      animCSS = ""
-    case let .breathe(amp, _, _):
-      let lo = String(format: "%.3f", max(0.5, 1 - amp))
-      let hi = String(format: "%.3f", 1 + amp)
-      animCSS = "@keyframes tesseraBreathe{0%,100%{transform:scale(\(lo))}50%{transform:scale(\(hi))}}#base>*{transform-box:fill-box;transform-origin:center;animation:tesseraBreathe \(dur)s ease-in-out infinite;}"
-    case let .sway(deg, _, _):
-      let d = String(format: "%.1f", deg)
-      animCSS = "@keyframes tesseraSway{0%,100%{transform:rotate(-\(d)deg)}50%{transform:rotate(\(d)deg)}}#base>*{transform-box:fill-box;transform-origin:center;animation:tesseraSway \(dur)s ease-in-out infinite;}"
-    case let .kaleidoscopeTurn(turns, _):
-      let d = turns * 360
-      animCSS = "@keyframes tesseraTurn{from{transform:rotate(0deg)}to{transform:rotate(\(d)deg)}}#base>*{transform-box:fill-box;transform-origin:center;animation:tesseraTurn \(dur)s linear infinite;}"
-    default:
-      animCSS = "@keyframes tesseraPulse{0%,100%{opacity:1}50%{opacity:0.78}}#base{animation:tesseraPulse \(dur)s ease-in-out infinite;}"
-    }
-    return animCSS.isEmpty ? baseSVG : injectAnimationCSS(into: baseSVG, css: animCSS)
+    var writer = SVGWriter(scene: scene, options: .init(backgroundColor: backgroundColor))
+    writer.duration = max(0.5, durationSeconds)
+    writer.drift = motion.driftCycles
+    writer.animations = SVGWriter.Animation.steps(of: motion)
+    return writer.document()
   }
 
-  /// Exports a minimal Lottie v5.7 JSON animation encoding each placement's keyframed motion loop.
+  /// Exports a seamlessly looping Lottie animation with the pattern's real artwork.
+  ///
+  /// Throws `RenderError.unsupportedVectorArtwork` when the layout can't be expressed in Lottie.
+  @MainActor
   public static func exportLottieJSON(
     snapshot: TesseraSnapshot,
     motion: PatternMotion,
     durationSeconds: Double = 3.0,
     fps: Int = 30,
     backgroundColor: VectorGraphic.RGBA? = nil,
+    colorScheme: ColorScheme = .light,
   ) throws -> Data {
-    let totalFrames = max(12, Int((durationSeconds * Double(fps)).rounded()))
-    let sampleCount = 12
-    let baseCount = snapshot.renderModel.baseDrawing.placements.count
-    var layersJSON: [[String: Any]] = []
+    guard let scene = VectorScene(snapshot, colorScheme: colorScheme, motion: motion)
+    else { throw RenderError.unsupportedVectorArtwork }
 
-    if let bg = backgroundColor {
-      layersJSON.append([
-        "ddd": 0,
-        "ind": 1,
-        "ty": 1,
-        "nm": "Paper",
-        "sr": 1,
-        "ks": [
-          "o": ["a": 0, "k": 100],
-          "r": ["a": 0, "k": 0],
-          "p": ["a": 0, "k": [snapshot.size.width * 0.5, snapshot.size.height * 0.5, 0]],
-          "a": ["a": 0, "k": [snapshot.size.width * 0.5, snapshot.size.height * 0.5, 0]],
-          "s": ["a": 0, "k": [100, 100, 100]],
-        ],
-        "sc": bg.hexString,
-        "sw": Int(snapshot.size.width.rounded()),
-        "sh": Int(snapshot.size.height.rounded()),
-        "ip": 0,
-        "op": totalFrames,
-        "st": 0,
-      ])
-    }
-
-    // Sample keyframes across the seamless loop.
-    let sampledFrames: [TesseraSnapshot] = (0...sampleCount).map { step in
-      let t = Double(step) / Double(sampleCount)
-      return snapshot.at(time: step == sampleCount ? 0 : t, motion: motion)
-    }
-
-    let leaves = snapshot.renderModel.baseDrawing.symbols.reduce(into: [UUID: Symbol]()) { $0[$1.id] = $1 }
-    for idx in 0..<min(baseCount, 256) {
-      let baseP = snapshot.renderModel.baseDrawing.placements[idx]
-      let refR = leaves[baseP.renderSymbolId]?.collisionShape.boundingRadius() ?? 16
-      var posKeys: [[String: Any]] = []
-      var rotKeys: [[String: Any]] = []
-      var scaleKeys: [[String: Any]] = []
-      var opKeys: [[String: Any]] = []
-
-      for step in 0...sampleCount {
-        let frameNum = Double(step) / Double(sampleCount) * Double(totalFrames)
-        let p = sampledFrames[step].renderModel.baseDrawing.placements[idx]
-        posKeys.append(["t": frameNum, "s": [Double(p.position.x), Double(p.position.y), 0]])
-        rotKeys.append(["t": frameNum, "s": [p.rotationRadians * 180 / .pi]])
-        scaleKeys.append([
-          "t": frameNum,
-          "s": [Double(p.scale * p.scaleX * 100), Double(p.scale * p.scaleY * 100), 100],
-        ])
-        opKeys.append(["t": frameNum, "s": [p.opacity * 100]])
-      }
-
-      layersJSON.append([
-        "ddd": 0,
-        "ind": idx + 2,
-        "ty": 4,
-        "nm": "Motif \(idx + 1)",
-        "sr": 1,
-        "ks": [
-          "o": ["a": 1, "k": opKeys],
-          "r": ["a": 1, "k": rotKeys],
-          "p": ["a": 1, "k": posKeys],
-          "a": ["a": 0, "k": [0, 0, 0]],
-          "s": ["a": 1, "k": scaleKeys],
-        ],
-        "shapes": [[
-          "ty": "el",
-          "p": ["a": 0, "k": [0, 0]],
-          "s": ["a": 0, "k": [Double(refR * 2), Double(refR * 2)]],
-          "nm": "Motif",
-        ], [
-          "ty": "fl",
-          "c": ["a": 0, "k": [0.95, 0.72, 0.36, 1]],
-          "o": ["a": 0, "k": 100],
-          "nm": "Fill",
-        ]],
-        "ip": 0,
-        "op": totalFrames,
-        "st": 0,
-      ])
-    }
-
-    let doc: [String: Any] = [
-      "v": "5.7.4",
-      "fr": fps,
-      "ip": 0,
-      "op": totalFrames,
-      "w": Int(snapshot.size.width.rounded()),
-      "h": Int(snapshot.size.height.rounded()),
-      "nm": "Tessera Kinetic Pattern",
-      "ddd": 0,
-      "assets": [],
-      "layers": layersJSON,
-    ]
-    return try JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted])
+    let writer = LottieWriter(
+      scene: scene, motion: motion, frames: max(12, Int((durationSeconds * Double(fps)).rounded())), fps: fps,
+      background: backgroundColor,
+    )
+    return try JSONSerialization.data(withJSONObject: writer.document(), options: [.sortedKeys])
   }
 
   /// Exports a 60 fps seamless-loop H.264 MP4 video of a kinetic `TesseraSnapshot`.
@@ -539,19 +537,5 @@ public enum TesseraKineticExporter {
     input.markAsFinished()
     await withCheckedContinuation { cont in writer.finishWriting { cont.resume() } }
     return outputURL
-  }
-
-  private static func injectAnimationCSS(into svg: String, css: String) -> String {
-    if let range = svg.range(of: "</style>") {
-      var copy = svg
-      copy.insert(contentsOf: css, at: range.lowerBound)
-      return copy
-    }
-    if let range = svg.range(of: ">") {
-      var copy = svg
-      copy.insert(contentsOf: "<style>\(css)</style>", at: range.upperBound)
-      return copy
-    }
-    return svg
   }
 }

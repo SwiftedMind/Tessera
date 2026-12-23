@@ -25,6 +25,7 @@ enum ShapePlacementEngine {
   ///   - pinnedSymbolDescriptors: Symbols that must be placed at fixed positions before sampling.
   ///   - edgeBehavior: The edge behavior to apply when testing collisions.
   ///   - placement: The placement mode configuration to use.
+  ///   - symmetry: Wallpaper symmetry to repeat the symbols by.
   ///   - region: Optional polygon region in tile space used to constrain placement.
   ///   - alphaMask: Optional alpha mask used to constrain placement.
   ///   - gridPlacementBounds: Optional canvas-space bounds used to resolve grid cell size and centers.
@@ -37,6 +38,7 @@ enum ShapePlacementEngine {
     pinnedSymbolDescriptors: [PinnedSymbolDescriptor] = [],
     edgeBehavior: TesseraEdgeBehavior = .seamlessWrapping,
     placement: PlacementModel,
+    symmetry: LayerSymmetry = .none,
     region: TesseraResolvedPolygonRegion? = nil,
     alphaMask: (any PlacementMask)? = nil,
     gridPlacementBounds: CGRect? = nil,
@@ -46,7 +48,7 @@ enum ShapePlacementEngine {
   ) -> [PlacedSymbolDescriptor] {
     guard !symbolDescriptors.isEmpty else { return [] }
 
-    let placedDescriptors = switch placement {
+    var placedDescriptors = switch placement {
     case let .organic(organicConfiguration):
       OrganicShapePlacementEngine.placeSymbolDescriptors(
         in: size,
@@ -54,6 +56,7 @@ enum ShapePlacementEngine {
         pinnedSymbolDescriptors: pinnedSymbolDescriptors,
         edgeBehavior: edgeBehavior,
         configuration: organicConfiguration,
+        symmetry: symmetry,
         region: region,
         alphaMask: alphaMask,
         maskConstraintMode: maskConstraintMode,
@@ -105,6 +108,17 @@ enum ShapePlacementEngine {
         configuration: connectedConfiguration,
         region: region,
         alphaMask: alphaMask,
+      )
+    }
+
+    // Scatter places whole symmetric sets itself.
+    let placesSetsItself = if case .organic = placement { true } else { false }
+    if symmetry.isEnabled, placesSetsItself == false {
+      placedDescriptors = LayerSymmetryEngine.expand(
+        placements: placedDescriptors,
+        symmetry: symmetry,
+        tileSize: size,
+        pinnedSymbolDescriptors: pinnedSymbolDescriptors,
       )
     }
 

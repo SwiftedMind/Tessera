@@ -184,7 +184,7 @@ struct Tessera6Tests {
     #expect(pathSnap.renderModel.basePlacements.count == 40)
   }
 
-  @Test
+  @Test @MainActor
   func `Phase 5: Vector Scene IR, <defs>/<use> SVG, instant recolor & Ink-Plate PDF`() async throws {
     let sym = makeVectorCircle(radius: 12)
     let pattern = Pattern(symbols: [sym], placement: .grid(columns: 4, rows: 4, seed: 1))
@@ -264,7 +264,7 @@ struct Tessera6Tests {
     #expect(wfcSnap.renderModel.basePlacements.count == 36)
   }
 
-  @Test
+  @Test @MainActor
   func `Phase 7 & 8: Kinetic loop closure, SnapshotTransition, Lottie/SVG & SwiftUI Code Export`() async throws {
     let sym = makeVectorCircle(radius: 10)
     let p1 = Pattern(symbols: [sym], placement: .grid(columns: 4, rows: 4, seed: 1))

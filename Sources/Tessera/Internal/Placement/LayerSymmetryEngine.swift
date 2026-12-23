@@ -3,263 +3,230 @@
 import CoreGraphics
 import Foundation
 
-/// Applies true crystallographic fundamental-domain wallpaper symmetry (all 17 IUC groups)
-/// to any layer's placements (organic, grid, lattice, or path) with exact metric rotations
-/// and optional cross-copy collision pruning.
-enum LayerSymmetryEngine {
-  struct SymmetryOp {
-    var tx: Double // fraction of unit cell width
-    var ty: Double // fraction of unit cell height
-    var rotationDegrees: Double
-    var flipX: Bool
-    var flipY: Bool
+/// The symmetric copies of a motif across a whole tile.
+///
+/// Copies always wrap, so the set stays symmetric across the tile edge even on a finite canvas.
+struct LayerSymmetryOrbit: Sendable {
+  struct Copy {
+    var position: CGPoint
+    var operation: WallpaperOperation
   }
 
-  /// Exact crystallographic group operations matching the verified 17 wallpaper groups.
-  static func operations(for group: WallpaperSymmetry) -> [SymmetryOp] {
-    switch group {
-    case .none:
-      return [.init(tx: 0, ty: 0, rotationDegrees: 0, flipX: false, flipY: false)]
-    case .halfTurn: // p2
-      return [
-        .init(tx: 0, ty: 0, rotationDegrees: 0, flipX: false, flipY: false),
-        .init(tx: 0, ty: 0, rotationDegrees: 180, flipX: false, flipY: false),
-      ]
-    case .mirrorX: // pm (vertical axis)
-      return [
-        .init(tx: 0, ty: 0, rotationDegrees: 0, flipX: false, flipY: false),
-        .init(tx: 0, ty: 0, rotationDegrees: 0, flipX: true, flipY: false),
-      ]
-    case .mirrorY: // pm (horizontal axis)
-      return [
-        .init(tx: 0, ty: 0, rotationDegrees: 0, flipX: false, flipY: false),
-        .init(tx: 0, ty: 0, rotationDegrees: 0, flipX: false, flipY: true),
-      ]
-    case .glideX: // pg (horizontal glide)
-      return [
-        .init(tx: 0, ty: 0, rotationDegrees: 0, flipX: false, flipY: false),
-        .init(tx: 0.5, ty: 0, rotationDegrees: 0, flipX: false, flipY: true),
-      ]
-    case .glideY: // pg (vertical glide)
-      return [
-        .init(tx: 0, ty: 0, rotationDegrees: 0, flipX: false, flipY: false),
-        .init(tx: 0, ty: 0.5, rotationDegrees: 0, flipX: true, flipY: false),
-      ]
-    case .centeredMirror: // cm
-      return [
-        .init(tx: 0, ty: 0, rotationDegrees: 0, flipX: false, flipY: false),
-        .init(tx: 0, ty: 0, rotationDegrees: 0, flipX: true, flipY: false),
-        .init(tx: 0.5, ty: 0.5, rotationDegrees: 0, flipX: false, flipY: false),
-        .init(tx: 0.5, ty: 0.5, rotationDegrees: 0, flipX: true, flipY: false),
-      ]
-    case .mirrorXY: // pmm
-      return [
-        .init(tx: 0, ty: 0, rotationDegrees: 0, flipX: false, flipY: false),
-        .init(tx: 0, ty: 0, rotationDegrees: 0, flipX: true, flipY: false),
-        .init(tx: 0, ty: 0, rotationDegrees: 0, flipX: false, flipY: true),
-        .init(tx: 0, ty: 0, rotationDegrees: 0, flipX: true, flipY: true),
-      ]
-    case .mirrorGlide: // pmg
-      return [
-        .init(tx: 0, ty: 0, rotationDegrees: 0, flipX: false, flipY: false),
-        .init(tx: 0, ty: 0, rotationDegrees: 180, flipX: false, flipY: false),
-        .init(tx: 0.5, ty: 0, rotationDegrees: 0, flipX: true, flipY: false),
-        .init(tx: 0.5, ty: 0, rotationDegrees: 0, flipX: false, flipY: true),
-      ]
-    case .doubleGlide: // pgg
-      return [
-        .init(tx: 0, ty: 0, rotationDegrees: 0, flipX: false, flipY: false),
-        .init(tx: 0, ty: 0, rotationDegrees: 180, flipX: false, flipY: false),
-        .init(tx: 0.5, ty: 0.5, rotationDegrees: 0, flipX: true, flipY: false),
-        .init(tx: 0.5, ty: 0.5, rotationDegrees: 0, flipX: false, flipY: true),
-      ]
-    case .centeredMirrorXY: // cmm
-      return [
-        .init(tx: 0, ty: 0, rotationDegrees: 0, flipX: false, flipY: false),
-        .init(tx: 0, ty: 0, rotationDegrees: 0, flipX: true, flipY: false),
-        .init(tx: 0, ty: 0, rotationDegrees: 0, flipX: false, flipY: true),
-        .init(tx: 0, ty: 0, rotationDegrees: 0, flipX: true, flipY: true),
-        .init(tx: 0.5, ty: 0.5, rotationDegrees: 0, flipX: false, flipY: false),
-        .init(tx: 0.5, ty: 0.5, rotationDegrees: 0, flipX: true, flipY: false),
-        .init(tx: 0.5, ty: 0.5, rotationDegrees: 0, flipX: false, flipY: true),
-        .init(tx: 0.5, ty: 0.5, rotationDegrees: 0, flipX: true, flipY: true),
-      ]
-    case .pinwheel4: // p4
-      return (0..<4).map { .init(tx: 0, ty: 0, rotationDegrees: Double($0) * 90, flipX: false, flipY: false) }
-    case .kaleidoscope4: // p4m
-      var ops: [SymmetryOp] = []
-      for k in 0..<4 {
-        ops.append(.init(tx: 0, ty: 0, rotationDegrees: Double(k) * 90, flipX: false, flipY: false))
-        ops.append(.init(tx: 0, ty: 0, rotationDegrees: Double(k) * 90, flipX: true, flipY: false))
+  let tileSize: CGSize
+  let cellSize: CGSize
+  /// Copies of one motif in the tile, the motif itself included.
+  let count: Int
+  /// Largest distance any point of the cell keeps from the edge of its symmetric region.
+  let maximumClearance: CGFloat
+
+  private let columns: Int
+  private let rows: Int
+  private let operations: [WallpaperOperation]
+  /// When the cell has the proportions the group needs, one copy that fits proves all of them fit.
+  private let isExact: Bool
+
+  init?(symmetry: LayerSymmetry, tileSize: CGSize) {
+    guard symmetry.isEnabled, tileSize.width > 0, tileSize.height > 0 else { return nil }
+
+    self.tileSize = tileSize
+    columns = max(1, symmetry.columns)
+    rows = max(1, symmetry.rows)
+    let cell = CGSize(width: tileSize.width / CGFloat(columns), height: tileSize.height / CGFloat(rows))
+    cellSize = cell
+    operations = symmetry.group.operations(in: cell)
+    count = operations.count * columns * rows
+    isExact = symmetry.group.requiredCellAspectRatio.map { ratio in
+      abs(max(cell.width, cell.height) / min(cell.width, cell.height) / CGFloat(ratio) - 1) < 0.0005
+    } ?? true
+
+    let samples = 24
+    var largest: CGFloat = 0
+    for row in 0..<samples {
+      for column in 0..<samples {
+        let point = CGPoint(
+          x: ((CGFloat(column) + 0.5) / CGFloat(samples) - 0.5) * cell.width,
+          y: ((CGFloat(row) + 0.5) / CGFloat(samples) - 0.5) * cell.height,
+        )
+        largest = max(
+          largest,
+          Self.clearance(fromCenter: point, operations: operations, isExact: isExact, cellSize: cell),
+        )
       }
-      return ops
-    case .pinwheelMirror4: // p4g
-      var ops: [SymmetryOp] = []
-      for k in 0..<4 {
-        ops.append(.init(tx: 0, ty: 0, rotationDegrees: Double(k) * 90, flipX: false, flipY: false))
-        ops.append(.init(tx: 0.5, ty: 0.5, rotationDegrees: Double(k) * 90 + 90, flipX: true, flipY: false))
-      }
-      return ops
-    case .triad3: // p3 (centered √3:1 cell)
-      var ops: [SymmetryOp] = []
-      for shift in [(0.0, 0.0), (0.5, 0.5)] {
-        for k in 0..<3 {
-          ops.append(.init(tx: shift.0, ty: shift.1, rotationDegrees: Double(k) * 120, flipX: false, flipY: false))
-        }
-      }
-      return ops
-    case .triadMirror3: // p3m1
-      var ops: [SymmetryOp] = []
-      for shift in [(0.0, 0.0), (0.5, 0.5)] {
-        for k in 0..<3 {
-          ops.append(.init(tx: shift.0, ty: shift.1, rotationDegrees: Double(k) * 120, flipX: false, flipY: false))
-          ops.append(.init(tx: shift.0, ty: shift.1, rotationDegrees: Double(k) * 120, flipX: false, flipY: true))
-        }
-      }
-      return ops
-    case .triadGlide3: // p31m
-      var ops: [SymmetryOp] = []
-      for shift in [(0.0, 0.0), (0.5, 0.5)] {
-        for k in 0..<3 {
-          ops.append(.init(tx: shift.0, ty: shift.1, rotationDegrees: Double(k) * 120, flipX: false, flipY: false))
-          ops.append(.init(tx: shift.0, ty: shift.1, rotationDegrees: Double(k) * 120, flipX: true, flipY: false))
-        }
-      }
-      return ops
-    case .hex6: // p6
-      var ops: [SymmetryOp] = []
-      for shift in [(0.0, 0.0), (0.5, 0.5)] {
-        for k in 0..<6 {
-          ops.append(.init(tx: shift.0, ty: shift.1, rotationDegrees: Double(k) * 60, flipX: false, flipY: false))
-        }
-      }
-      return ops
-    case .hexKaleidoscope6: // p6m
-      var ops: [SymmetryOp] = []
-      for shift in [(0.0, 0.0), (0.5, 0.5)] {
-        for k in 0..<6 {
-          ops.append(.init(tx: shift.0, ty: shift.1, rotationDegrees: Double(k) * 60, flipX: false, flipY: false))
-          ops.append(.init(tx: shift.0, ty: shift.1, rotationDegrees: Double(k) * 60, flipX: true, flipY: false))
-        }
-      }
-      return ops
     }
+    maximumClearance = largest
   }
 
-  /// Replicates a layer's fundamental-domain placements across all unit cells using true point-space
-  /// rotations and reflections, preserving exact seamless wrapping and avoiding self-overlapping symmetry copies.
-  static func expand(
-    placements: [ShapePlacementEngine.PlacedSymbolDescriptor],
-    symmetry: LayerSymmetry,
-    tileSize: CGSize,
-    edgeBehavior: TesseraEdgeBehavior,
-  ) -> [ShapePlacementEngine.PlacedSymbolDescriptor] {
-    guard symmetry.isEnabled, !placements.isEmpty, tileSize.width > 0, tileSize.height > 0 else {
-      return placements
-    }
+  /// Copies that need their own collision check. The first is the motif itself.
+  var copiesToCheck: Int {
+    isExact ? 1 : operations.count
+  }
 
-    let ops = operations(for: symmetry.group)
-    let cols = max(1, symmetry.columns)
-    let rows = max(1, symmetry.rows)
-    let cellW = tileSize.width / CGFloat(cols)
-    let cellH = tileSize.height / CGFloat(rows)
+  /// All copies of a motif at `position`, starting with the motif itself and then the rest of its cell.
+  func copies(of position: CGPoint) -> [Copy] {
+    let column = Int((position.x / cellSize.width).rounded(.down)),
+        row = Int((position.y / cellSize.height).rounded(.down))
+    let local = CGPoint(
+      x: position.x - (CGFloat(column) + 0.5) * cellSize.width,
+      y: position.y - (CGFloat(row) + 0.5) * cellSize.height,
+    )
+    let offsets = operations.map { $0.apply(to: local, cellSize: cellSize) }
 
-    // Pick motifs residing in cell (0, 0) as the fundamental generators; if none fall inside,
-    // fold all placements into cell (0, 0) proportionally so any organic scatter works out of the box.
-    let generators = placements.map { p -> (
-      descriptor: ShapePlacementEngine.PlacedSymbolDescriptor,
-      localX: CGFloat,
-      localY: CGFloat
-    ) in
-      let nx = (p.position.x / tileSize.width) - 0.5
-      let ny = (p.position.y / tileSize.height) - 0.5
-      // Map into the fundamental wedge scale so symmetric copies have comfortable breathing room.
-      let spreadScale: CGFloat = ops.count >= 8 ? 0.36 : (ops.count >= 4 ? 0.44 : 0.5)
-      return (p, nx * min(cellW, cellH) * spreadScale, ny * min(cellW, cellH) * spreadScale)
-    }
-
-    var expanded: [ShapePlacementEngine.PlacedSymbolDescriptor] = []
-    expanded.reserveCapacity(generators.count * ops.count * cols * rows)
-
-    for row in 0..<rows {
-      let cellCenterY = (CGFloat(row) + 0.5) * cellH
-      for col in 0..<cols {
-        let cellCenterX = (CGFloat(col) + 0.5) * cellW
-        for op in ops {
-          let rad = op.rotationDegrees * .pi / 180
-          let c = CGFloat(cos(rad)), s = CGFloat(sin(rad))
-          let shiftX = CGFloat(op.tx) * cellW
-          let shiftY = CGFloat(op.ty) * cellH
-
-          for gen in generators {
-            let fx = op.flipX ? -gen.localX : gen.localX
-            let fy = op.flipY ? -gen.localY : gen.localY
-            // Metric-accurate point-space rotation (no cell aspect skew!).
-            let rx = fx * c - fy * s
-            let ry = fx * s + fy * c
-            var pos = CGPoint(x: cellCenterX + shiftX + rx, y: cellCenterY + shiftY + ry)
-            if edgeBehavior == .seamlessWrapping {
-              pos = ShapePlacementWrapping.wrappedPosition(pos, in: tileSize)
-            }
-            var copy = gen.descriptor
-            copy.position = pos
-            let flipParity = (op.flipX != op.flipY)
-            copy.rotationRadians = (flipParity ? -copy.rotationRadians : copy.rotationRadians) + rad
-            if op.flipX { copy.scaleX = -copy.scaleX }
-            if op.flipY { copy.scaleY = -copy.scaleY }
-            expanded.append(copy)
-          }
+    var copies: [Copy] = []
+    copies.reserveCapacity(count)
+    for rowStep in 0..<rows {
+      for columnStep in 0..<columns {
+        let center = CGPoint(
+          x: (CGFloat(column + columnStep) + 0.5) * cellSize.width,
+          y: (CGFloat(row + rowStep) + 0.5) * cellSize.height,
+        )
+        for (operation, offset) in zip(operations, offsets) {
+          copies.append(Copy(
+            position: ShapePlacementWrapping.wrappedPosition(
+              CGPoint(x: center.x + offset.x, y: center.y + offset.y),
+              in: tileSize,
+            ),
+            operation: operation,
+          ))
         }
       }
     }
-
-    return expanded
+    copies[0].position = position
+    return copies
   }
 
-  /// Returns the normalized fundamental-domain polygon inside a unit cell for studio guide overlays.
-  static func fundamentalDomainPolygon(for group: WallpaperSymmetry, in cellRect: CGRect) -> [CGPoint] {
-    let cx = cellRect.midX, cy = cellRect.midY
-    let hw = cellRect.width * 0.5
-    switch group {
-    case .none:
-      return [
-        CGPoint(x: cellRect.minX, y: cellRect.minY),
-        CGPoint(x: cellRect.maxX, y: cellRect.minY),
-        CGPoint(x: cellRect.maxX, y: cellRect.maxY),
-        CGPoint(x: cellRect.minX, y: cellRect.maxY),
-      ]
-    case .mirrorX, .glideY:
-      return [
-        CGPoint(x: cx, y: cellRect.minY),
-        CGPoint(x: cellRect.maxX, y: cellRect.minY),
-        CGPoint(x: cellRect.maxX, y: cellRect.maxY),
-        CGPoint(x: cx, y: cellRect.maxY),
-      ]
-    case .mirrorY, .glideX, .halfTurn:
-      return [
-        CGPoint(x: cellRect.minX, y: cellRect.minY),
-        CGPoint(x: cellRect.maxX, y: cellRect.minY),
-        CGPoint(x: cellRect.maxX, y: cy),
-        CGPoint(x: cellRect.minX, y: cy),
-      ]
-    case .kaleidoscope4:
-      return [CGPoint(x: cx, y: cy), CGPoint(x: cellRect.maxX, y: cy), CGPoint(x: cellRect.maxX, y: cellRect.maxY)]
-    case .hexKaleidoscope6:
-      return [CGPoint(x: cx, y: cy), CGPoint(x: cx + hw, y: cy), CGPoint(x: cx + hw, y: cy + hw * tan(.pi / 6))]
-    default:
-      return [
-        CGPoint(x: cx, y: cy),
-        CGPoint(x: cellRect.maxX, y: cy),
-        CGPoint(x: cellRect.maxX, y: cellRect.maxY),
-        CGPoint(x: cx, y: cellRect.maxY),
-      ]
+  /// Half the distance from `position` to its nearest copy: the room a motif has before it touches its own mirror.
+  func clearance(at position: CGPoint) -> CGFloat {
+    let local = CGPoint(
+      x: position.x - ((position.x / cellSize.width).rounded(.down) + 0.5) * cellSize.width,
+      y: position.y - ((position.y / cellSize.height).rounded(.down) + 0.5) * cellSize.height,
+    )
+    return Self.clearance(fromCenter: local, operations: operations, isExact: isExact, cellSize: cellSize)
+  }
+
+  private static func clearance(
+    fromCenter point: CGPoint,
+    operations: [WallpaperOperation],
+    isExact: Bool,
+    cellSize: CGSize,
+  ) -> CGFloat {
+    let copies = operations.map { $0.apply(to: point, cellSize: cellSize) }
+    var nearest = min(cellSize.width, cellSize.height)
+    for (index, first) in copies.enumerated().prefix(isExact ? 1 : copies.count) {
+      for second in copies.dropFirst(index + 1) {
+        var x = second.x - first.x, y = second.y - first.y
+        x -= (x / cellSize.width).rounded() * cellSize.width
+        y -= (y / cellSize.height).rounded() * cellSize.height
+        nearest = min(nearest, hypot(x, y))
+      }
+    }
+    return nearest / 2
+  }
+}
+
+extension ShapePlacementEngine.PlacedSymbolDescriptor {
+  /// The collision shape as drawn, with this placement's flips applied.
+  var drawnCollisionShape: CollisionShape {
+    collisionShape.flipped(horizontally: scaleX < 0, vertically: scaleY < 0)
+  }
+
+  func copied(to copy: LayerSymmetryOrbit.Copy) -> Self {
+    var descriptor = self
+    descriptor.position = copy.position
+    descriptor.rotationRadians = copy.operation.apply(toRotation: rotationRadians)
+    if copy.operation.flipX { descriptor.scaleX.negate() }
+    if copy.operation.flipY { descriptor.scaleY.negate() }
+    return descriptor
+  }
+}
+
+extension CollisionShape {
+  func flipped(horizontally: Bool, vertically: Bool) -> CollisionShape {
+    guard horizontally || vertically else { return self }
+
+    func flip(_ point: CGPoint) -> CGPoint {
+      CGPoint(x: horizontally ? -point.x : point.x, y: vertically ? -point.y : point.y)
+    }
+    return switch self {
+    case let .circle(center, radius): .circle(center: flip(center), radius: radius)
+    case let .rectangle(center, size): .rectangle(center: flip(center), size: size)
+    default: .centeredPolygons(pointSets: CollisionMath.polygonPointSets(for: self).map { $0.map(flip) })
     }
   }
 }
 
-public extension LayerSymmetry {
-  /// Returns the fundamental-domain guide polygon for `cellRect` (used by studio symmetry guides).
-  func fundamentalDomainPolygon(in cellRect: CGRect) -> [CGPoint] {
-    LayerSymmetryEngine.fundamentalDomainPolygon(for: group, in: cellRect)
+/// Repeats finished placements by a layer's symmetry.
+///
+/// Scatter looks for room for whole sets while it places, see ``OrganicShapePlacementEngine``. Layouts with fixed
+/// positions come through here, and a set that would overlap itself or an earlier set is left out.
+enum LayerSymmetryEngine {
+  static func expand(
+    placements: [ShapePlacementEngine.PlacedSymbolDescriptor],
+    symmetry: LayerSymmetry,
+    tileSize: CGSize,
+    pinnedSymbolDescriptors: [ShapePlacementEngine.PinnedSymbolDescriptor] = [],
+  ) -> [ShapePlacementEngine.PlacedSymbolDescriptor] {
+    guard let orbit = LayerSymmetryOrbit(symmetry: symmetry, tileSize: tileSize) else { return placements }
+
+    let wrapOffsets = ShapePlacementWrapping.wrapOffsets(for: tileSize, edgeBehavior: .seamlessWrapping)
+    let pins = pinnedSymbolDescriptors.map { pin in
+      ShapePlacementEngine.PlacedCollider(
+        collisionShape: pin.collisionShape,
+        collisionTransform: CollisionTransform(
+          position: pin.position,
+          rotation: CGFloat(pin.rotationRadians),
+          scale: pin.scale,
+        ),
+        polygons: CollisionMath.polygons(for: pin.collisionShape),
+        boundingRadius: pin.collisionShape.boundingRadius(atScale: pin.scale),
+        minimumSpacing: 0,
+      )
+    }
+    var expanded: [ShapePlacementEngine.PlacedSymbolDescriptor] = []
+    var colliders: [ShapePlacementEngine.PlacedCollider] = []
+
+    for placement in placements {
+      if Task.isCancelled { return expanded }
+
+      let copies = orbit.copies(of: placement.position).map { placement.copied(to: $0) }
+      let copyColliders = copies.map { copy in
+        let shape = copy.drawnCollisionShape
+        return ShapePlacementEngine.PlacedCollider(
+          collisionShape: shape,
+          collisionTransform: copy.collisionTransform,
+          polygons: CollisionMath.polygons(for: shape),
+          boundingRadius: shape.boundingRadius(atScale: copy.scale),
+          minimumSpacing: 0,
+        )
+      }
+      let fits = copyColliders.enumerated().allSatisfy { index, collider in
+        let candidate = ShapePlacementCollision.PlacementCandidate(
+          collisionShape: collider.collisionShape,
+          collisionTransform: collider.collisionTransform,
+          polygons: collider.polygons,
+          boundingRadius: collider.boundingRadius,
+          minimumSpacing: 0,
+        )
+        var gap = CGFloat.greatestFiniteMagnitude
+        let neighbors = index < orbit.copiesToCheck
+          ? [pins, colliders, Array(copyColliders[..<index]), Array(copyColliders[(index + 1)...])]
+          : [pins]
+        return neighbors.allSatisfy {
+          ShapePlacementCollision.isPlacementValidAgainstAll(
+            candidate: candidate,
+            colliders: $0,
+            tileSize: tileSize,
+            edgeBehavior: .seamlessWrapping,
+            wrapOffsets: wrapOffsets,
+            trackMinimumSurfaceGap: false,
+            minimumSurfaceGap: &gap,
+          )
+        }
+      }
+      guard fits else { continue }
+
+      expanded += copies
+      colliders += copyColliders
+    }
+    return expanded
   }
 }

@@ -53,6 +53,8 @@ enum OrganicShapePlacementEngine {
   ///   - pinnedSymbolDescriptors: Symbols that must be placed at fixed positions before sampling.
   ///   - edgeBehavior: The edge behavior to apply when testing collisions.
   ///   - configuration: The organic placement configuration.
+  ///   - symmetry: Wallpaper symmetry of the layer. Every accepted symbol brings its whole set of copies, and symbols
+  ///     and spacing shrink together when they are too large for the symmetric region.
   ///   - region: Optional polygon region in tile space used to constrain placement.
   ///   - alphaMask: Optional alpha mask used to constrain placement.
   ///   - maskConstraintMode: How strictly the alpha mask constrains collision geometry.
@@ -65,13 +67,16 @@ enum OrganicShapePlacementEngine {
     pinnedSymbolDescriptors: [PinnedSymbolDescriptor],
     edgeBehavior: TesseraEdgeBehavior,
     configuration: PlacementModel.Organic,
+    symmetry: LayerSymmetry = .none,
     region: TesseraResolvedPolygonRegion? = nil,
     alphaMask: (any PlacementMask)? = nil,
     maskConstraintMode: ShapePlacementMaskConstraint.Mode = .sampledCollisionGeometry,
     randomGenerator: inout some RandomNumberGenerator,
     diagnostics: ShapePlacementCollision.Diagnostics? = nil,
   ) -> [PlacedSymbolDescriptor] {
-    let baseMinimumSpacing = CGFloat(max(0, configuration.minimumSpacing))
+    let orbit = LayerSymmetryOrbit(symmetry: symmetry, tileSize: size)
+    // Copies wrap around the tile, so their collisions have to as well.
+    let edgeBehavior = orbit == nil ? edgeBehavior : .seamlessWrapping
     let maximumSpacingMultiplier = max(
       0,
       ShapePlacementSteering.maximumValue(
@@ -79,7 +84,6 @@ enum OrganicShapePlacementEngine {
         defaultValue: 1,
       ),
     )
-    let maximumMinimumSpacing = baseMinimumSpacing * CGFloat(maximumSpacingMultiplier)
     let maximumScaleMultiplier = max(
       0,
       ShapePlacementSteering.maximumValue(
@@ -87,6 +91,19 @@ enum OrganicShapePlacementEngine {
         defaultValue: 1,
       ),
     )
+    let symmetryFit = orbit.map { orbit in
+      symmetryFit(
+        maximumClearance: orbit.maximumClearance,
+        maximumRadius: maximumBoundingRadius(
+          for: symbolDescriptors,
+          maximumScaleMultiplier: CGFloat(maximumScaleMultiplier),
+        ),
+        maximumSpacing: CGFloat(max(0, configuration.minimumSpacing) * maximumSpacingMultiplier),
+      )
+    } ?? 1
+    let symbolDescriptors = symmetryFit < 1 ? symbolDescriptors.map { $0.scaled(by: symmetryFit) } : symbolDescriptors
+    let baseMinimumSpacing = CGFloat(max(0, configuration.minimumSpacing) * symmetryFit)
+    let maximumMinimumSpacing = baseMinimumSpacing * CGFloat(maximumSpacingMultiplier)
     let clampedDensity = max(0, min(1, configuration.density))
     let maximumCount = max(0, configuration.maximumSymbolCount)
 
@@ -98,7 +115,10 @@ enum OrganicShapePlacementEngine {
     let approximateSymbolArea = max(Double(maximumMinimumSpacing * maximumMinimumSpacing), 1)
     let estimatedCount = Int(constrainedArea / approximateSymbolArea * clampedDensity)
     let targetCount = min(max(0, estimatedCount), maximumCount)
-    let remainingTargetCount = min(max(0, targetCount - pinnedSymbolDescriptors.count), maximumCount)
+    let copiesPerPlacement = orbit?.count ?? 1
+    let remainingCopyCount = min(max(0, targetCount - pinnedSymbolDescriptors.count), maximumCount)
+    // Counts placement decisions. With symmetry, each one adds a full set, and at least one set stays visible.
+    let remainingTargetCount = remainingCopyCount > 0 ? max(1, remainingCopyCount / copiesPerPlacement) : 0
 
     let wrapOffsets = ShapePlacementWrapping.wrapOffsets(for: size, edgeBehavior: edgeBehavior)
     let minimumSpacingMultiplierEvaluator = ShapePlacementSteering.evaluator(
@@ -210,7 +230,7 @@ enum OrganicShapePlacementEngine {
     // Estimate realistic physical capacity for dense-fill phase progression so phase transitions
     // (large -> neutral -> small fillers) do not stall when `minimumSpacing` is small.
     let denseProgressDenominator = estimatedDenseProgressDenominator(
-      constrainedArea: constrainedArea,
+      constrainedArea: constrainedArea / Double(copiesPerPlacement),
       symbolDescriptors: symbolDescriptors,
       collisionAreaByID: collisionAreaByID,
       baseMinimumSpacing: baseMinimumSpacing,
@@ -218,18 +238,19 @@ enum OrganicShapePlacementEngine {
     )
 
     var generatedColliders: [PlacedCollider] = []
-    generatedColliders.reserveCapacity(remainingTargetCount)
+    generatedColliders.reserveCapacity(remainingTargetCount * copiesPerPlacement)
 
     var spatialGrid = MultiCellSpatialGrid(
       tileSize: size,
       preferredCellSize: preferredCellSize,
       edgeBehavior: edgeBehavior,
-      expectedColliderCapacity: remainingTargetCount,
+      expectedColliderCapacity: remainingTargetCount * copiesPerPlacement,
     )
 
     // Build a coarse clearance/distance field whenever packing densely, using blue-noise, or constrained by a
     // mask/region.
     let usesClearanceField = configuration.fillStrategy != .rejection ||
+      orbit != nil ||
       region != nil ||
       alphaMask != nil ||
       fixedColliders.isEmpty == false
@@ -242,6 +263,7 @@ enum OrganicShapePlacementEngine {
         maskContains: maskContains,
         maskConstraintMode: maskConstraintMode,
         pinnedColliders: fixedColliders,
+        maximumClearance: orbit.map { orbit in { orbit.clearance(at: $0) } },
         minimumLiveClearance: minimumPossibleInradius,
         maximumTrackableRadius: max(maximumGeneratedBoundingRadius + maximumMinimumSpacing, 16),
       )
@@ -263,6 +285,7 @@ enum OrganicShapePlacementEngine {
     let maximumPlacementAttemptCount = maximumPlacementAttemptCount(
       fillStrategy: configuration.fillStrategy,
       targetCount: remainingTargetCount,
+      placesSymmetricSets: orbit != nil,
     )
     let isDenseFill = configuration.fillStrategy == .dense
     let isBlueNoise = configuration.fillStrategy == .blueNoise
@@ -271,6 +294,42 @@ enum OrganicShapePlacementEngine {
     var activeFrontierIndices: [Int] = []
     activeFrontierIndices.reserveCapacity(remainingTargetCount)
     var placementAttemptIndex = 0
+    var mirroredPolygonCache: [MirroredPolygonKey: [CollisionPolygon]] = [:]
+
+    // Adds an accepted symbol, with its symmetric copies, to everything later candidates are tested against.
+    func record(_ collider: PlacedCollider, renderSymbolID: UUID, unscaledInradius: CGFloat) {
+      if usesAdvancingFront {
+        activeFrontierIndices.append(generatedColliders.count)
+      }
+      let colliders = orbit.map { orbit in
+        symmetricColliders(
+          of: ShapePlacementCollision.PlacementCandidate(
+            collisionShape: collider.collisionShape,
+            collisionTransform: collider.collisionTransform,
+            polygons: collider.polygons,
+            boundingRadius: collider.boundingRadius,
+            minimumSpacing: collider.minimumSpacing,
+          ),
+          orbit: orbit,
+          polygonCache: &mirroredPolygonCache,
+          renderSymbolID: renderSymbolID,
+        )
+      } ?? [collider]
+      for collider in colliders {
+        spatialGrid.insert(
+          colliderIndex: generatedColliders.count,
+          position: collider.collisionTransform.position,
+          paddedRadius: abs(collider.boundingRadius) + collider.minimumSpacing,
+        )
+        generatedColliders.append(collider)
+        clearanceField?.recordPlacement(
+          center: collider.collisionTransform.position,
+          inradius: unscaledInradius * collider.collisionTransform.scale,
+          minimumSpacing: collider.minimumSpacing,
+          influenceMargin: maximumGeneratedBoundingRadius + maximumMinimumSpacing,
+        )
+      }
+    }
 
     while placementAttemptIndex < maximumPlacementAttemptCount,
           placedDescriptors.count < remainingTargetCount {
@@ -525,6 +584,30 @@ enum OrganicShapePlacementEngine {
             continue
           }
 
+          if let orbit {
+            let copies = symmetricColliders(
+              of: candidateCollision,
+              orbit: orbit,
+              polygonCache: &mirroredPolygonCache,
+              renderSymbolID: selectedRenderSymbol.id,
+            )
+            guard symmetricSetIsValid(
+              copies,
+              copiesToCheck: orbit.copiesToCheck,
+              spatialGrid: &spatialGrid,
+              generatedColliders: generatedColliders,
+              fixedColliders: fixedColliders,
+              tileSize: size,
+              wrapOffsets: wrapOffsets,
+              trackMinimumSurfaceGap: isDenseFill,
+              minimumSurfaceGap: &minimumSurfaceGap,
+              diagnostics: diagnostics,
+            ) else {
+              diagnostics?.symbolCollisionRejects += 1
+              continue
+            }
+          }
+
           if isDenseFill {
             guard let selectedCollisionArea else { continue }
 
@@ -605,22 +688,7 @@ enum OrganicShapePlacementEngine {
           choiceSequenceState = tentativeChoiceSequenceState
           placedDescriptors.append(candidate)
 
-          generatedColliders.append(collider)
-          let newColliderIndex = generatedColliders.count - 1
-          spatialGrid.insert(
-            colliderIndex: newColliderIndex,
-            position: position,
-            paddedRadius: abs(candidateBoundingRadius) + candidateMinimumSpacing,
-          )
-          if usesAdvancingFront {
-            activeFrontierIndices.append(newColliderIndex)
-          }
-          clearanceField?.recordPlacement(
-            center: position,
-            inradius: selectedUnscaledInradius * candidateTransform.scale,
-            minimumSpacing: candidateMinimumSpacing,
-            influenceMargin: maximumGeneratedBoundingRadius + maximumMinimumSpacing,
-          )
+          record(collider, renderSymbolID: selectedRenderSymbol.id, unscaledInradius: selectedUnscaledInradius)
 
           didPlaceSymbol = true
           break
@@ -642,20 +710,7 @@ enum OrganicShapePlacementEngine {
               polygons: bestDenseCandidate.polygons,
             ),
           )
-          generatedColliders.append(collider)
-          let newColliderIndex = generatedColliders.count - 1
-          spatialGrid.insert(
-            colliderIndex: newColliderIndex,
-            position: bestDenseCandidate.descriptor.position,
-            paddedRadius: abs(bestDenseCandidate.boundingRadius) + bestDenseCandidate.minimumSpacing,
-          )
-          activeFrontierIndices.append(newColliderIndex)
-          clearanceField?.recordPlacement(
-            center: bestDenseCandidate.descriptor.position,
-            inradius: selectedUnscaledInradius * bestDenseCandidate.collisionTransform.scale,
-            minimumSpacing: bestDenseCandidate.minimumSpacing,
-            influenceMargin: maximumGeneratedBoundingRadius + maximumMinimumSpacing,
-          )
+          record(collider, renderSymbolID: selectedRenderSymbol.id, unscaledInradius: selectedUnscaledInradius)
 
           didPlaceSymbol = true
         } else if usesAdvancingFront, let failedAnchor = frontierAnchorIndex, activeFrontierIndices.count > 1,
@@ -695,6 +750,16 @@ enum OrganicShapePlacementEngine {
       }
     }
 
+    if let orbit {
+      // Relaxation moves symbols one by one, which would pull the sets apart.
+      return placedDescriptors.flatMap { placement in
+        orbit.copies(of: placement.position).filter { copy in
+          (region?.contains(copy.position) ?? true) && (maskContains?(copy.position) ?? true)
+        }
+        .map { placement.copied(to: $0) }
+      }
+    }
+
     let effectiveRelaxationIterations = configuration.relaxationIterations > 0
       ? configuration.relaxationIterations
       : (isBlueNoise ? 3 : 0)
@@ -715,6 +780,111 @@ enum OrganicShapePlacementEngine {
     }
 
     return placedDescriptors
+  }
+
+  private struct MirroredPolygonKey: Hashable {
+    var renderSymbolID: UUID
+    var flipX: Bool
+    var flipY: Bool
+  }
+
+  /// Scale that lets the largest symbol fit its symmetric region with some freedom left to move.
+  private static func symmetryFit(
+    maximumClearance: CGFloat,
+    maximumRadius: CGFloat,
+    maximumSpacing: CGFloat,
+  ) -> Double {
+    let needed = maximumRadius + maximumSpacing / 2
+    guard needed > 0 else { return 1 }
+
+    return min(1, Double(maximumClearance * 0.72 / needed))
+  }
+
+  /// The candidate's collider followed by those of its symmetric copies.
+  private static func symmetricColliders(
+    of candidate: ShapePlacementCollision.PlacementCandidate,
+    orbit: LayerSymmetryOrbit,
+    polygonCache: inout [MirroredPolygonKey: [CollisionPolygon]],
+    renderSymbolID: UUID,
+  ) -> [PlacedCollider] {
+    orbit.copies(of: candidate.collisionTransform.position).map { copy in
+      let operation = copy.operation
+      let shape = candidate.collisionShape.flipped(horizontally: operation.flipX, vertically: operation.flipY)
+      let key = MirroredPolygonKey(renderSymbolID: renderSymbolID, flipX: operation.flipX, flipY: operation.flipY)
+      let polygons = polygonCache[key] ?? CollisionMath.polygons(for: shape)
+      polygonCache[key] = polygons
+      return PlacedCollider(
+        collisionShape: shape,
+        collisionTransform: CollisionTransform(
+          position: copy.position,
+          rotation: CGFloat(operation.apply(toRotation: Double(candidate.collisionTransform.rotation))),
+          scale: candidate.collisionTransform.scale,
+        ),
+        polygons: polygons,
+        boundingRadius: candidate.boundingRadius,
+        minimumSpacing: candidate.minimumSpacing,
+      )
+    }
+  }
+
+  /// Checks a set of copies against itself, earlier symbols and pinned symbols.
+  ///
+  /// The first copy has already been checked against the grid and the pins.
+  private static func symmetricSetIsValid(
+    _ copies: [PlacedCollider],
+    copiesToCheck: Int,
+    spatialGrid: inout MultiCellSpatialGrid,
+    generatedColliders: [PlacedCollider],
+    fixedColliders: [PlacedCollider],
+    tileSize: CGSize,
+    wrapOffsets: [CGPoint],
+    trackMinimumSurfaceGap: Bool,
+    minimumSurfaceGap: inout CGFloat,
+    diagnostics: ShapePlacementCollision.Diagnostics?,
+  ) -> Bool {
+    for (index, copy) in copies.enumerated() {
+      let needsFullCheck = index < copiesToCheck
+      guard needsFullCheck || fixedColliders.isEmpty == false else { return true }
+
+      let candidate = ShapePlacementCollision.PlacementCandidate(
+        collisionShape: copy.collisionShape,
+        collisionTransform: copy.collisionTransform,
+        polygons: copy.polygons,
+        boundingRadius: copy.boundingRadius,
+        minimumSpacing: copy.minimumSpacing,
+      )
+      func clears(_ colliders: [PlacedCollider], _ gap: inout CGFloat) -> Bool {
+        ShapePlacementCollision.isPlacementValidAgainstAll(
+          candidate: candidate,
+          colliders: colliders,
+          tileSize: tileSize,
+          edgeBehavior: .seamlessWrapping,
+          wrapOffsets: wrapOffsets,
+          trackMinimumSurfaceGap: trackMinimumSurfaceGap,
+          minimumSurfaceGap: &gap,
+          diagnostics: diagnostics,
+        )
+      }
+
+      if needsFullCheck {
+        guard clears(Array(copies[(index + 1)...]), &minimumSurfaceGap) else { return false }
+      }
+      guard index > 0 else { continue }
+      guard clears(fixedColliders, &minimumSurfaceGap) else { return false }
+      guard needsFullCheck else { continue }
+      guard clears(Array(copies[..<index]), &minimumSurfaceGap),
+            spatialGrid.isPlacementValid(
+              candidate: candidate,
+              queryRadius: abs(copy.boundingRadius) + copy.minimumSpacing,
+              allColliders: generatedColliders,
+              tileSize: tileSize,
+              wrapOffsets: wrapOffsets,
+              trackMinimumSurfaceGap: trackMinimumSurfaceGap,
+              minimumSurfaceGap: &minimumSurfaceGap,
+              diagnostics: diagnostics,
+            ) else { return false }
+    }
+    return true
   }
 
   /// Samples a candidate position directly on the contact annulus around an already-placed symbol
@@ -996,7 +1166,11 @@ enum OrganicShapePlacementEngine {
   private static func maximumPlacementAttemptCount(
     fillStrategy: PlacementModel.OrganicFillStrategy,
     targetCount: Int,
+    placesSymmetricSets: Bool,
   ) -> Int {
+    if placesSymmetricSets, targetCount > 0 {
+      return targetCount + DenseFillTuning.recoveryAttemptMaximum
+    }
     guard fillStrategy == .dense, targetCount > 0 else { return targetCount }
 
     let recoveryAttemptCount = min(

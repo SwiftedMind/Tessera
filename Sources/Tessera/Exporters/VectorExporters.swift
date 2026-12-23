@@ -1,20 +1,29 @@
 // By Dennis Müller
 
 import CoreGraphics
+import CoreText
 import Foundation
 import SwiftUI
 
-/// Native vector exporters powered by `VectorGraphic` Scene IR:
-/// - `<defs>` / `<use>` reusable SVG (10–50× smaller, Figma/Illustrator-ready, CSS custom-property tokens)
-/// - Direct CoreGraphics vector PDF (zero `ImageRenderer` overhead for vector layers)
-/// - Color-separated Ink-Plate PDF & layered SVG for Risograph, screenprint, and pen plotters.
+/// Vector exporters for any pattern.
+///
+/// Every motif is recorded once and reused for each copy, whether it was built from a `VectorGraphic` or drawn with
+/// SwiftUI. Artwork vectors can't describe, such as a photo, is embedded as one sharp picture. Nothing is left out:
+/// when
+/// a layout can't be exported faithfully, the exporter reports it so you can fall back to a rendered image.
+@MainActor
 public enum TesseraVectorExporter {
   public struct SVGOptions: Hashable, Sendable {
     public var backgroundColor: VectorGraphic.RGBA?
+    /// Names each color as a custom property, such as `--tessera-ink-1`, so a stylesheet can replace it.
     public var emitCSSVariables: Bool
     public var adaptiveLightPalette: [VectorGraphic.InkRole: VectorGraphic.RGBA]?
     public var adaptiveDarkPalette: [VectorGraphic.InkRole: VectorGraphic.RGBA]?
     public var precision: Int
+    /// The displayed size. Defaults to the pattern's own size.
+    public var size: CGSize?
+    /// Fades the artwork without fading the background.
+    public var artworkOpacity: Double
 
     public init(
       backgroundColor: VectorGraphic.RGBA? = nil,
@@ -22,424 +31,266 @@ public enum TesseraVectorExporter {
       adaptiveLightPalette: [VectorGraphic.InkRole: VectorGraphic.RGBA]? = nil,
       adaptiveDarkPalette: [VectorGraphic.InkRole: VectorGraphic.RGBA]? = nil,
       precision: Int = 2,
+      size: CGSize? = nil,
+      artworkOpacity: Double = 1,
     ) {
       self.backgroundColor = backgroundColor
       self.emitCSSVariables = emitCSSVariables
       self.adaptiveLightPalette = adaptiveLightPalette
       self.adaptiveDarkPalette = adaptiveDarkPalette
       self.precision = max(1, min(4, precision))
+      self.size = size
+      self.artworkOpacity = max(0, min(1, artworkOpacity))
     }
   }
 
   public struct InkPlateOptions: Hashable, Sendable {
+    /// The paper. Artwork in this color is left unprinted. Defaults to white.
     public var backgroundColor: VectorGraphic.RGBA?
     public var includeCropMarks: Bool
     public var marginPoints: CGFloat
+    /// The trimmed page. Defaults to the pattern's own size.
     public var pageSize: CGSize?
+    /// The part of the page that shows artwork, such as the opening of a mat. Defaults to the whole page.
+    public var artworkArea: CGRect?
+    /// Where each repeat of the pattern goes on the page. Defaults to once at the top left.
+    public var repeats: [CGRect]
 
     public init(
       backgroundColor: VectorGraphic.RGBA? = nil,
       includeCropMarks: Bool = true,
       marginPoints: CGFloat = 24,
       pageSize: CGSize? = nil,
+      artworkArea: CGRect? = nil,
+      repeats: [CGRect] = [],
     ) {
       self.backgroundColor = backgroundColor
       self.includeCropMarks = includeCropMarks
       self.marginPoints = max(0, marginPoints)
       self.pageSize = pageSize
+      self.artworkArea = artworkArea
+      self.repeats = repeats
     }
   }
 
-  // MARK: - Native <defs>/<use> SVG Export
+  // MARK: - SVG
 
-  /// Exports a vector-backed `TesseraSnapshot` to clean `<defs>`/`<use>` SVG markup.
-  /// Returns `nil` if the snapshot contains no `VectorGraphic`-backed symbols.
+  /// Exports a pattern as compact SVG, with each motif defined once.
+  ///
+  /// Returns `nil` when the layout can't be expressed in SVG, such as one behind a soft alpha mask.
   public static func exportSVG(
     snapshot: TesseraSnapshot,
     options: SVGOptions = .init(),
+    colorScheme: ColorScheme = .light,
   ) -> String? {
-    let model = snapshot.renderModel
-    let size = snapshot.size
-    guard size.width > 0, size.height > 0 else { return nil }
+    guard let scene = VectorScene(snapshot, colorScheme: colorScheme) else { return nil }
 
-    let layers: [(id: String, drawing: SnapshotLayerDrawing, offset: CGSize, opacity: Double, blendMode: TesseraBlendMode, clipPath: CGPath?)] =
-      [("base", model.baseDrawing, model.baseOffset, 1.0, model.baseBlendMode, nil)] +
-      model.additionalLayers.enumerated().map { idx, layer in
-        ("layer-\(idx + 1)", layer.drawing, layer.offset, layer.opacity, layer.blendMode, layer.clipMaskPath)
-      }
-
-    var hasAnyVector = false
-    for layer in layers {
-      if layer.drawing.symbols.contains(where: \.hasVectorGraphic) {
-        hasAnyVector = true
-        break
-      }
-    }
-    guard hasAnyVector else { return nil }
-
-    let precision = options.precision
-    var defs: [String] = []
-    var defIDBySymbol: [UUID: String] = [:]
-    var discoveredRoles: [VectorGraphic.InkRole: VectorGraphic.RGBA] = [:]
-    var gradientCounter = 0
-
-    func fmt(_ v: CGFloat) -> String {
-      let scale = pow(10.0, Double(precision))
-      let r = (Double(v) * scale).rounded() / scale
-      if abs(r - r.rounded()) < 1e-6 { return String(Int(r.rounded())) }
-      return String(format: "%.\(precision)f", r)
-        .replacingOccurrences(of: #"0+$"#, with: "", options: .regularExpression)
-        .replacingOccurrences(of: #"\.$"#, with: "", options: .regularExpression)
-    }
-
-    func paintAttr(_ paint: VectorGraphic.Paint) -> String {
-      switch paint {
-      case let .solid(rgba, role):
-        if let role {
-          discoveredRoles[role] = discoveredRoles[role] ?? rgba
-          if options.emitCSSVariables {
-            return "var(\(role.cssVariableName), \(rgba.hexString))"
-          }
-        }
-        return rgba.hexString
-      case let .linearGradient(stops, start, end):
-        gradientCounter += 1
-        let gid = "grad-\(gradientCounter)"
-        let stopTags = stops.map { stop -> String in
-          let col: String
-          if let role = stop.role, options.emitCSSVariables {
-            discoveredRoles[role] = discoveredRoles[role] ?? stop.color
-            col = "var(\(role.cssVariableName), \(stop.color.hexString))"
-          } else {
-            col = stop.color.hexString
-          }
-          return "<stop offset=\"\(fmt(CGFloat(stop.location * 100)))%\" stop-color=\"\(col)\" stop-opacity=\"\(fmt(CGFloat(stop.color.alpha)))\"/>"
-        }.joined()
-        defs.append("<linearGradient id=\"\(gid)\" gradientUnits=\"userSpaceOnUse\" x1=\"\(fmt(start.x))\" y1=\"\(fmt(start.y))\" x2=\"\(fmt(end.x))\" y2=\"\(fmt(end.y))\">\(stopTags)</linearGradient>")
-        return "url(#\(gid))"
-      case let .radialGradient(stops, center, _, endRadius):
-        gradientCounter += 1
-        let gid = "grad-\(gradientCounter)"
-        let stopTags = stops.map { stop -> String in
-          "<stop offset=\"\(fmt(CGFloat(stop.location * 100)))%\" stop-color=\"\(stop.color.hexString)\" stop-opacity=\"\(fmt(CGFloat(stop.color.alpha)))\"/>"
-        }.joined()
-        defs.append("<radialGradient id=\"\(gid)\" gradientUnits=\"userSpaceOnUse\" cx=\"\(fmt(center.x))\" cy=\"\(fmt(center.y))\" r=\"\(fmt(endRadius))\">\(stopTags)</radialGradient>")
-        return "url(#\(gid))"
-      }
-    }
-
-    func renderElements(_ elements: [VectorGraphic.Element]) -> String {
-      elements.map { element -> String in
-        switch element {
-        case let .shape(path, fill, eoFill, stroke, opacity, blendMode):
-          var attrs: [String] = ["d=\"\(path.svgPathData(precision: precision))\""]
-          if let fill {
-            attrs.append("fill=\"\(paintAttr(fill))\"")
-            if case let .solid(rgba, _) = fill, rgba.alpha < 0.999 {
-              attrs.append("fill-opacity=\"\(fmt(CGFloat(rgba.alpha)))\"")
-            }
-            if eoFill { attrs.append("fill-rule=\"evenodd\"") }
-          } else {
-            attrs.append("fill=\"none\"")
-          }
-          if let stroke, stroke.lineWidth > 0 {
-            attrs.append("stroke=\"\(paintAttr(stroke.paint))\"")
-            attrs.append("stroke-width=\"\(fmt(stroke.lineWidth))\"")
-            attrs.append("stroke-linecap=\"\(stroke.lineCap.rawValue)\"")
-            attrs.append("stroke-linejoin=\"\(stroke.lineJoin.rawValue)\"")
-            if !stroke.dash.isEmpty {
-              attrs.append("stroke-dasharray=\"\(stroke.dash.map { fmt($0) }.joined(separator: " "))\"")
-            }
-          }
-          if opacity < 0.999 { attrs.append("opacity=\"\(fmt(CGFloat(opacity)))\"") }
-          if let mix = blendMode.svgMixBlendMode { attrs.append("style=\"mix-blend-mode:\(mix)\"") }
-          return "<path \(attrs.joined(separator: " "))/>"
-        case let .group(tx, rot, sx, sy, opacity, blendMode, _, children):
-          var attrs: [String] = []
-          let deg = rot * 180 / .pi
-          var tf: [String] = []
-          if abs(tx.x) > 1e-4 || abs(tx.y) > 1e-4 { tf.append("translate(\(fmt(tx.x)) \(fmt(tx.y)))") }
-          if abs(deg) > 1e-3 { tf.append("rotate(\(fmt(CGFloat(deg))))") }
-          if abs(sx - 1) > 1e-4 || abs(sy - 1) > 1e-4 { tf.append("scale(\(fmt(sx)) \(fmt(sy)))") }
-          if !tf.isEmpty { attrs.append("transform=\"\(tf.joined(separator: " "))\"") }
-          if opacity < 0.999 { attrs.append("opacity=\"\(fmt(CGFloat(opacity)))\"") }
-          if let mix = blendMode.svgMixBlendMode { attrs.append("style=\"mix-blend-mode:\(mix)\"") }
-          let attrStr = attrs.isEmpty ? "" : " " + attrs.joined(separator: " ")
-          return "<g\(attrStr)>\(renderElements(children))</g>"
-        }
-      }.joined()
-    }
-
-    // Build reusable <defs> for static vector symbols.
-    var symIndex = 0
-    for layer in layers {
-      for sym in layer.drawing.symbols where sym.staticVectorGraphic != nil && sym.vectorBuilder == nil {
-        guard defIDBySymbol[sym.id] == nil, let graphic = sym.staticVectorGraphic else { continue }
-        symIndex += 1
-        let defID = "sym-\(symIndex)"
-        defIDBySymbol[sym.id] = defID
-        defs.append("<g id=\"\(defID)\">\(renderElements(graphic.elements))</g>")
-      }
-    }
-
-    let offsets = ShapePlacementWrapping.wrapOffsets(for: size, edgeBehavior: model.edgeBehavior)
-    var bodyLayers: [String] = []
-
-    if let bg = options.backgroundColor {
-      discoveredRoles[.background] = bg
-      let fill = options.emitCSSVariables ? "var(--tessera-paper, \(bg.hexString))" : bg.hexString
-      bodyLayers.append("<rect width=\"\(fmt(size.width))\" height=\"\(fmt(size.height))\" fill=\"\(fill)\"/>")
-    }
-
-    for layer in layers {
-      let leavesByID = layer.drawing.symbols.reduce(into: [UUID: Symbol]()) { $0[$1.id] = $1 }
-      var clipAttr = ""
-      if let cgClip = layer.clipPath {
-        let cid = "clip-\(layer.id)"
-        let vClip = VectorGraphic.VectorPath(cgPath: cgClip)
-        defs.append("<clipPath id=\"\(cid)\"><path d=\"\(vClip.svgPathData(precision: precision))\"/></clipPath>")
-        clipAttr = " clip-path=\"url(#\(cid))\""
-      }
-
-      var items: [String] = []
-      for placement in layer.drawing.placements where placement.opacity > 0 {
-        guard let leaf = leavesByID[placement.renderSymbolId], leaf.hasVectorGraphic else { continue }
-        let deg = placement.rotationRadians * 180 / .pi
-        let sx = placement.scale * placement.scaleX
-        let sy = placement.scale * placement.scaleY
-
-        for wrap in offsets {
-          let x = placement.position.x + layer.offset.width + wrap.x
-          let y = placement.position.y + layer.offset.height + wrap.y
-          let pad = max(leaf.resolvedVectorGraphic()?.size.width ?? 0, leaf.resolvedVectorGraphic()?.size.height ?? 0) * max(abs(sx), abs(sy))
-          if x + pad < 0 || x - pad > size.width || y + pad < 0 || y - pad > size.height { continue }
-
-          let tf = "translate(\(fmt(x)) \(fmt(y))) rotate(\(fmt(CGFloat(deg)))) scale(\(fmt(sx)) \(fmt(sy)))"
-          var extra = ""
-          if placement.opacity < 0.999 { extra += " opacity=\"\(fmt(CGFloat(placement.opacity)))\"" }
-          if let mix = placement.blendMode.svgMixBlendMode { extra += " style=\"mix-blend-mode:\(mix)\"" }
-
-          if let defID = defIDBySymbol[leaf.id] {
-            items.append("<use href=\"#\(defID)\" transform=\"\(tf)\"\(extra)/>")
-          } else {
-            let ctx = SymbolPlacementContext(
-              variantIndex: placement.occurrenceIndex,
-              seed: placement.instanceSeed,
-              morphProgress: placement.hasMorphField ? placement.morphProgress : nil,
-              colorProgress: placement.hasColorField ? placement.colorProgress : nil,
-              time: placement.animationTime,
-              normalizedPosition: CGPoint(x: x / size.width, y: y / size.height),
-            )
-            if let graphic = leaf.resolvedVectorGraphic(for: ctx) {
-              items.append("<g transform=\"\(tf)\"\(extra)>\(renderElements(graphic.elements))</g>")
-            }
-          }
-        }
-      }
-
-      var layerAttrs = "id=\"\(layer.id)\"\(clipAttr)"
-      if layer.opacity < 0.999 { layerAttrs += " opacity=\"\(fmt(CGFloat(layer.opacity)))\"" }
-      if let mix = layer.blendMode.svgMixBlendMode { layerAttrs += " style=\"mix-blend-mode:\(mix)\"" }
-      bodyLayers.append("<g \(layerAttrs)>\(items.joined())</g>")
-    }
-
-    var styleBlock = ""
-    if options.emitCSSVariables, !discoveredRoles.isEmpty {
-      let rootVars = discoveredRoles
-        .sorted { $0.key.cssVariableName < $1.key.cssVariableName }
-        .map { "\($0.key.cssVariableName):\($0.value.hexString);" }
-        .joined()
-      var css = ":root{\(rootVars)}"
-      if let light = options.adaptiveLightPalette, !light.isEmpty {
-        let lv = light.sorted { $0.key.cssVariableName < $1.key.cssVariableName }
-          .map { "\($0.key.cssVariableName):\($0.value.hexString);" }.joined()
-        css += "@media (prefers-color-scheme:light){:root{\(lv)}}"
-      }
-      if let dark = options.adaptiveDarkPalette, !dark.isEmpty {
-        let dv = dark.sorted { $0.key.cssVariableName < $1.key.cssVariableName }
-          .map { "\($0.key.cssVariableName):\($0.value.hexString);" }.joined()
-        css += "@media (prefers-color-scheme:dark){:root{\(dv)}}"
-      }
-      styleBlock = "<style>\(css)</style>"
-    }
-
-    let defsBlock = defs.isEmpty ? "" : "<defs>\(defs.joined())</defs>"
-    return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"\(fmt(size.width))\" height=\"\(fmt(size.height))\" viewBox=\"0 0 \(fmt(size.width)) \(fmt(size.height))\">\(styleBlock)\(defsBlock)\(bodyLayers.joined())</svg>"
+    var writer = SVGWriter(scene: scene, options: options)
+    return writer.document()
   }
 
-  // MARK: - Direct CoreGraphics Vector PDF & Color-Separated Ink Plates
+  // MARK: - PDF
 
-  /// Exports a vector-backed snapshot directly to a CoreGraphics PDF (zero `ImageRenderer` rasterization).
+  /// Exports a pattern as a one-page PDF.
   public static func exportDirectPDF(
     snapshot: TesseraSnapshot,
     to destinationURL: URL,
     backgroundColor: VectorGraphic.RGBA? = nil,
     pageSize: CGSize? = nil,
+    colorScheme: ColorScheme = .light,
   ) throws -> URL {
-    let targetSize = pageSize ?? snapshot.size
-    var mediaBox = CGRect(origin: .zero, size: targetSize)
-    guard let consumer = CGDataConsumer(url: destinationURL as CFURL),
-          let cg = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else {
-      throw RenderError.failedToCreateDestination
-    }
+    guard let scene = VectorScene(snapshot, colorScheme: colorScheme)
+    else { throw RenderError.unsupportedVectorArtwork }
 
-    cg.beginPDFPage(nil)
-    // Flip to top-left origin matching SwiftUI coordinates.
-    cg.translateBy(x: 0, y: targetSize.height)
-    cg.scaleBy(x: 1, y: -1)
-    if let bg = backgroundColor {
-      cg.setFillColor(bg.cgColor)
-      cg.fill(CGRect(origin: .zero, size: targetSize))
+    try writePDF(to: destinationURL, pageSize: pageSize ?? snapshot.size) { context in
+      if let backgroundColor {
+        context.setFillColor(backgroundColor.cgColor)
+        context.fill(CGRect(origin: .zero, size: pageSize ?? snapshot.size))
+      }
+      scene.draw(in: context)
     }
-    drawSnapshot(snapshot, in: cg, filteringRole: nil)
-    cg.endPDFPage()
-    cg.closePDF()
     return destinationURL
   }
 
-  /// Exports a multi-page printmaking PDF with one separated ink plate per `InkRole`
-  /// plus registration crop marks (for Risograph, screenprint, foil, and pen plotters).
+  /// Exports one page per ink for Risograph, screenprint and other layered printing.
+  ///
+  /// Each plate leaves gaps where another ink prints on top, so the plates together rebuild the artwork exactly.
+  /// Throws `RenderError.unsupportedVectorArtwork` when the artwork contains pictures, which have no separate inks.
   public static func exportInkPlatesPDF(
     snapshot: TesseraSnapshot,
     to destinationURL: URL,
     options: InkPlateOptions = .init(),
+    colorScheme: ColorScheme = .light,
   ) throws -> URL {
-    let roles = distinctInkRoles(in: snapshot)
-    guard !roles.isEmpty else {
-      return try exportDirectPDF(
-        snapshot: snapshot,
-        to: destinationURL,
-        backgroundColor: options.backgroundColor,
-        pageSize: options.pageSize,
-      )
+    guard let scene = VectorScene(snapshot, colorScheme: colorScheme), !scene.hasPictures else {
+      throw RenderError.unsupportedVectorArtwork
     }
+
+    let paper = options.backgroundColor?.hexString ?? "#ffffff"
+    let inks = scene.inks.filter { $0.role != .background && $0.hex != paper }
+    guard !inks.isEmpty else { throw RenderError.unsupportedVectorArtwork }
 
     let artSize = options.pageSize ?? snapshot.size
     let margin = options.includeCropMarks ? options.marginPoints : 0
-    let pageSize = CGSize(width: artSize.width + margin * 2, height: artSize.height + margin * 2)
-    var mediaBox = CGRect(origin: .zero, size: pageSize)
-    guard let consumer = CGDataConsumer(url: destinationURL as CFURL),
-          let cg = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else {
+    let trim = CGRect(origin: CGPoint(x: margin, y: margin), size: artSize)
+    let page = CGSize(width: artSize.width + margin * 2, height: artSize.height + margin * 2)
+    let area = options.artworkArea ?? CGRect(origin: .zero, size: artSize)
+    let repeats = options.repeats.isEmpty ? [CGRect(origin: .zero, size: snapshot.size)] : options.repeats
+
+    // One page per plate at the pattern's size, stamped once per repeat below. Keeps posters small.
+    let tiles = NSMutableData()
+    guard let tileConsumer = CGDataConsumer(data: tiles) else { throw RenderError.failedToCreateDestination }
+
+    try writePDF(to: tileConsumer, pageSize: snapshot.size, pages: inks.map { ink in
+      let plate = scene.plate(for: ink)
+      return { plate.draw(in: $0) }
+    })
+    guard let provider = CGDataProvider(data: tiles), let plates = CGPDFDocument(provider),
+          let consumer = CGDataConsumer(url: destinationURL as CFURL) else {
       throw RenderError.failedToCreateDestination
     }
 
-    for role in roles {
-      cg.beginPDFPage(nil)
-      cg.translateBy(x: 0, y: pageSize.height)
-      cg.scaleBy(x: 1, y: -1)
-      cg.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-      cg.fill(CGRect(origin: .zero, size: pageSize))
+    try writePDF(to: consumer, pageSize: page, pages: inks.enumerated().map { index, ink in
+      { context in
+        guard let tile = plates.page(at: index + 1) else { return }
 
-      cg.saveGState()
-      cg.translateBy(x: margin, y: margin)
-      cg.clip(to: CGRect(origin: .zero, size: artSize))
-      drawSnapshot(snapshot, in: cg, filteringRole: role)
-      cg.restoreGState()
-
-      if options.includeCropMarks, margin >= 8 {
-        drawRegistrationMarks(in: cg, artRect: CGRect(origin: CGPoint(x: margin, y: margin), size: artSize))
+        context.saveGState()
+        context.translateBy(x: margin, y: margin)
+        context.clip(to: area.intersection(CGRect(origin: .zero, size: artSize)))
+        for frame in repeats {
+          context.saveGState()
+          context.translateBy(x: frame.minX, y: frame.maxY)
+          context.scaleBy(x: frame.width / snapshot.size.width, y: -frame.height / snapshot.size.height)
+          context.drawPDFPage(tile)
+          context.restoreGState()
+        }
+        context.restoreGState()
+        if options.includeCropMarks, margin >= 18 {
+          drawRegistrationMarks(in: context, around: trim)
+          drawLabel("\(index + 1)/\(inks.count)  \(ink.hex.uppercased())", in: context, page: page, margin: margin)
+        }
       }
-      cg.endPDFPage()
-    }
-    cg.closePDF()
+    })
     return destinationURL
   }
 
-  /// Returns the distinct `InkRole` plates present in a vector-backed snapshot.
-  public static func distinctInkRoles(in snapshot: TesseraSnapshot) -> [VectorGraphic.InkRole] {
-    var seen: Set<VectorGraphic.InkRole> = []
-    var ordered: [VectorGraphic.InkRole] = []
-    let allSymbols = snapshot.renderModel.baseDrawing.symbols +
-      snapshot.renderModel.additionalLayers.flatMap(\.drawing.symbols)
-    for sym in allSymbols {
-      guard let graphic = sym.resolvedVectorGraphic() else { continue }
-      for role in graphic.inkRoles() where seen.insert(role).inserted {
-        ordered.append(role)
-      }
-    }
-    return ordered
+  private static func writePDF(to url: URL, pageSize: CGSize, draw: @escaping (CGContext) -> Void) throws {
+    guard let consumer = CGDataConsumer(url: url as CFURL) else { throw RenderError.failedToCreateDestination }
+
+    try writePDF(to: consumer, pageSize: pageSize, pages: [draw])
   }
 
-  private static func drawSnapshot(
-    _ snapshot: TesseraSnapshot,
-    in cg: CGContext,
-    filteringRole: VectorGraphic.InkRole?,
-  ) {
-    let model = snapshot.renderModel
-    let size = snapshot.size
-    let offsets = ShapePlacementWrapping.wrapOffsets(for: size, edgeBehavior: model.edgeBehavior)
-
-    func drawLayer(
-      _ drawing: SnapshotLayerDrawing,
-      offset: CGSize,
-      opacity: Double,
-      blendMode: TesseraBlendMode,
-      clipMaskPath: CGPath?,
-    ) {
-      let leaves = drawing.symbols.reduce(into: [UUID: Symbol]()) { $0[$1.id] = $1 }
-      cg.saveGState()
-      if opacity < 1 { cg.setAlpha(CGFloat(max(0, min(1, opacity)))) }
-      if blendMode != .normal, filteringRole == nil { cg.setBlendMode(blendMode.cgBlendMode) }
-      if let clipMaskPath {
-        cg.addPath(clipMaskPath)
-        cg.clip()
-      }
-      for placement in drawing.placements where placement.opacity > 0 {
-        guard let leaf = leaves[placement.renderSymbolId], leaf.hasVectorGraphic else { continue }
-        let ctx = SymbolPlacementContext(
-          variantIndex: placement.occurrenceIndex,
-          seed: placement.instanceSeed,
-          morphProgress: placement.hasMorphField ? placement.morphProgress : nil,
-          colorProgress: placement.hasColorField ? placement.colorProgress : nil,
-          time: placement.animationTime,
-          normalizedPosition: CGPoint(
-            x: size.width > 0 ? placement.position.x / size.width : 0.5,
-            y: size.height > 0 ? placement.position.y / size.height : 0.5,
-          ),
-        )
-        guard let graphic = leaf.resolvedVectorGraphic(for: ctx) else { continue }
-        for wrap in offsets {
-          cg.saveGState()
-          if placement.opacity < 1 { cg.setAlpha(CGFloat(max(0, min(1, placement.opacity)))) }
-          if placement.blendMode != .normal, filteringRole == nil { cg.setBlendMode(placement.blendMode.cgBlendMode) }
-          cg.translateBy(
-            x: placement.position.x + offset.width + wrap.x,
-            y: placement.position.y + offset.height + wrap.y,
-          )
-          cg.rotate(by: placement.rotationRadians)
-          cg.scaleBy(x: placement.scale * placement.scaleX, y: placement.scale * placement.scaleY)
-          graphic.draw(in: cg, filteringRole: filteringRole)
-          cg.restoreGState()
-        }
-      }
-      cg.restoreGState()
+  /// Pages draw from the top left, like SwiftUI.
+  private static func writePDF(to consumer: CGDataConsumer, pageSize: CGSize, pages: [(CGContext) -> Void]) throws {
+    var box = CGRect(origin: .zero, size: pageSize)
+    guard let context = CGContext(consumer: consumer, mediaBox: &box, nil) else {
+      throw RenderError.failedToCreateDestination
     }
 
-    drawLayer(model.baseDrawing, offset: model.baseOffset, opacity: 1, blendMode: model.baseBlendMode, clipMaskPath: nil)
-    for layer in model.additionalLayers where layer.opacity > 0 {
-      drawLayer(layer.drawing, offset: layer.offset, opacity: layer.opacity, blendMode: layer.blendMode, clipMaskPath: layer.clipMaskPath)
+    for draw in pages {
+      context.beginPDFPage(nil)
+      context.translateBy(x: 0, y: pageSize.height)
+      context.scaleBy(x: 1, y: -1)
+      draw(context)
+      context.endPDFPage()
     }
+    context.closePDF()
   }
 
-  private static func drawRegistrationMarks(in cg: CGContext, artRect: CGRect) {
-    cg.saveGState()
-    cg.setStrokeColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
-    cg.setLineWidth(0.5)
-    let len: CGFloat = 10
-    let gap: CGFloat = 4
-    let corners: [(CGPoint, CGFloat, CGFloat)] = [
-      (CGPoint(x: artRect.minX, y: artRect.minY), -1, -1),
-      (CGPoint(x: artRect.maxX, y: artRect.minY), 1, -1),
-      (CGPoint(x: artRect.minX, y: artRect.maxY), -1, 1),
-      (CGPoint(x: artRect.maxX, y: artRect.maxY), 1, 1),
-    ]
-    for (pt, sx, sy) in corners {
-      cg.move(to: CGPoint(x: pt.x + sx * gap, y: pt.y))
-      cg.addLine(to: CGPoint(x: pt.x + sx * (gap + len), y: pt.y))
-      cg.move(to: CGPoint(x: pt.x, y: pt.y + sy * gap))
-      cg.addLine(to: CGPoint(x: pt.x, y: pt.y + sy * (gap + len)))
+  private static func drawRegistrationMarks(in context: CGContext, around trim: CGRect) {
+    context.saveGState()
+    context.setStrokeColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+    context.setLineWidth(0.5)
+    let gap: CGFloat = 4, length: CGFloat = 10
+    for (x, outwardX) in [(trim.minX, -1.0), (trim.maxX, 1.0)] {
+      for (y, outwardY) in [(trim.minY, -1.0), (trim.maxY, 1.0)] {
+        context.move(to: CGPoint(x: x + outwardX * gap, y: y))
+        context.addLine(to: CGPoint(x: x + outwardX * (gap + length), y: y))
+        context.move(to: CGPoint(x: x, y: y + outwardY * gap))
+        context.addLine(to: CGPoint(x: x, y: y + outwardY * (gap + length)))
+      }
     }
-    cg.strokePath()
-    cg.restoreGState()
+    context.strokePath()
+    context.restoreGState()
+  }
+
+  /// Names the plate in the margin, outside the trim, so loose sheets can't be mixed up.
+  private static func drawLabel(_ label: String, in context: CGContext, page: CGSize, margin: CGFloat) {
+    let font = CTFontCreateUIFontForLanguage(.userFixedPitch, 7, nil) ?? CTFontCreateWithName(
+      "Menlo" as CFString,
+      7,
+      nil,
+    )
+    let text = NSAttributedString(string: label, attributes: [
+      NSAttributedString.Key(kCTFontAttributeName as String): font,
+      NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 0, green: 0, blue: 0, alpha: 1),
+    ])
+    context.saveGState()
+    context.translateBy(x: margin + 20, y: page.height - margin / 2 + 2)
+    context.scaleBy(x: 1, y: -1)
+    context.textPosition = .zero
+    CTLineDraw(CTLineCreateWithAttributedString(text), context)
+    context.restoreGState()
+  }
+}
+
+// MARK: - Drawing
+
+extension VectorScene {
+  /// The scene printed with one ink. Everything else becomes bare paper, so ink underneath is knocked out exactly as
+  /// much as the artwork on top covers it. That holds for translucent artwork and gradients too.
+  func plate(for ink: Ink) -> Self {
+    var plate = self
+    plate.motifs = motifs.map { motif in
+      guard case let .graphic(graphic) = motif else { return motif }
+
+      return .graphic(graphic.mappingColors { color, role in
+        Ink(color, role: role) == ink ? color : .init(red: 1, green: 1, blue: 1, alpha: color.alpha)
+      })
+    }
+    return plate
+  }
+
+  /// Draws from the top left of a flipped context.
+  func draw(in context: CGContext) {
+    context.saveGState()
+    context.clip(to: CGRect(origin: .zero, size: size))
+    for layer in layers {
+      context.saveGState()
+      for clip in layer.clips {
+        context.addPath(clip)
+        context.clip()
+      }
+      // Copies blend with their own layer only, as they do on the canvas.
+      let isLayer = layer.opacity < 1 || layer.blendMode != .normal || layer.copies.contains { $0.blendMode != .normal }
+      context.setAlpha(layer.opacity)
+      context.setBlendMode(layer.blendMode.cgBlendMode)
+      if isLayer { context.beginTransparencyLayer(auxiliaryInfo: nil) }
+      for copy in layer.copies { draw(copy, in: context) }
+      if isLayer { context.endTransparencyLayer() }
+      context.restoreGState()
+    }
+    context.restoreGState()
+  }
+
+  private func draw(_ copy: Copy, in context: CGContext) {
+    context.saveGState()
+    if let clip = copy.clip { context.clip(to: clip) }
+    context.translateBy(x: copy.position.x, y: copy.position.y)
+    context.rotate(by: copy.rotation)
+    context.scaleBy(x: copy.scaleX, y: copy.scaleY)
+    context.setAlpha(copy.opacity)
+    context.setBlendMode(copy.blendMode.cgBlendMode)
+    let isLayer = copy.opacity < 1 || copy.blendMode != .normal
+    if isLayer { context.beginTransparencyLayer(auxiliaryInfo: nil) }
+    switch motifs[copy.motif] {
+    case let .graphic(graphic):
+      graphic.draw(in: context)
+    case let .picture(image, size):
+      context.scaleBy(x: 1, y: -1)
+      context.draw(image, in: CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height))
+    }
+    if isLayer { context.endTransparencyLayer() }
+    context.restoreGState()
   }
 }

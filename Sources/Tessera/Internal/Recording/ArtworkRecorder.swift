@@ -1,0 +1,167 @@
+// By Dennis Müller
+
+import CoreGraphics
+import Foundation
+import SwiftUI
+
+/// Turns any drawn view into reusable vectors.
+///
+/// SwiftUI writes its drawing to a one-page PDF, and `PDFArtworkReader` reads the paths, colors, gradients and
+/// letters back. PDF can't hold everything a view can draw, so each recording is compared with the view itself.
+/// Artwork that doesn't survive (photos, blurs, transparent gradients) returns `nil` instead of a wrong drawing.
+@MainActor
+enum ArtworkRecorder {
+  /// Vectors that draw the same picture as `view`, or `nil` when the artwork can't be described that way.
+  static func record(_ view: some View, colorScheme: ColorScheme = .light) -> VectorGraphic? {
+    guard let recording = read(view, colorScheme: colorScheme),
+          matches(recording.graphic, view: view, colorScheme: colorScheme,
+                  // On screen, letters are thickened and moved to whole pixels.
+                  tolerance: recording.hasText ? 0.12 : 0.01) else { return nil }
+
+    return recording.graphic
+  }
+
+  /// The filled shape of `view`'s ink, centered on zero. Much faster than `record`, for finding shapes rather
+  /// than reproducing colors.
+  static func outline(of view: some View) -> CGPath? {
+    read(view, colorScheme: .light)?.graphic.inkOutline()
+  }
+
+  /// A sharp picture of `view`, for artwork that can't be recorded.
+  static func picture(of view: some View, colorScheme: ColorScheme = .light) -> (image: CGImage, size: CGSize)? {
+    guard let size = measure(view) else { return nil }
+
+    let padded = paddedSize(for: size)
+    let scale = min(3, 2048 / max(padded.width, padded.height))
+    return render(view, size: size, padded: padded, scale: scale, colorScheme: colorScheme).map { ($0, padded) }
+  }
+
+  // MARK: - Reading
+
+  private static func read(_ view: some View, colorScheme: ColorScheme) -> (graphic: VectorGraphic, hasText: Bool)? {
+    let renderer = ImageRenderer(content: view.environment(\.colorScheme, colorScheme))
+    // Text settles on whole pixels of this scale, so use the one it's usually seen at.
+    renderer.scale = 2
+    let data = NSMutableData()
+    var size = CGSize.zero
+    renderer.render(rasterizationScale: 1) { drawnSize, draw in
+      size = drawnSize
+      var page = CGRect(origin: .zero, size: drawnSize)
+      guard drawnSize.width > 0, drawnSize.height > 0,
+            let consumer = CGDataConsumer(data: data),
+            let context = CGContext(consumer: consumer, mediaBox: &page, nil) else { return }
+
+      context.beginPDFPage(nil)
+      draw(context)
+      context.endPDFPage()
+      context.closePDF()
+    }
+    guard let provider = CGDataProvider(data: data),
+          let page = CGPDFDocument(provider)?.page(at: 1) else { return nil }
+
+    let reader = PDFArtworkReader(size: size)
+    return reader.read(page).map { (VectorGraphic(size: size, elements: $0), reader.hasText) }
+  }
+
+  static func hasSize(_ view: some View) -> Bool {
+    measure(view) != nil
+  }
+
+  private static func measure(_ view: some View) -> CGSize? {
+    var size = CGSize.zero
+    ImageRenderer(content: view).render { drawnSize, _ in size = drawnSize }
+    return size.width > 0 && size.height > 0 ? size : nil
+  }
+
+  // MARK: - Checking
+
+  /// Artwork may reach past its frame, as strokes and shadows do.
+  private static func paddedSize(for size: CGSize) -> CGSize {
+    let padding = max(4, max(size.width, size.height) * 0.15).rounded(.up)
+    return CGSize(width: size.width + padding * 2, height: size.height + padding * 2)
+  }
+
+  private static func render(
+    _ view: some View,
+    size: CGSize,
+    padded: CGSize,
+    scale: CGFloat,
+    colorScheme: ColorScheme,
+  ) -> CGImage? {
+    let renderer = ImageRenderer(
+      content: view
+        .frame(width: size.width, height: size.height)
+        .frame(width: padded.width, height: padded.height)
+        .environment(\.colorScheme, colorScheme),
+    )
+    renderer.scale = scale
+    return renderer.cgImage
+  }
+
+  private static func matches(
+    _ graphic: VectorGraphic,
+    view: some View,
+    colorScheme: ColorScheme,
+    tolerance: Double,
+  ) -> Bool {
+    let padded = paddedSize(for: graphic.size)
+    // Whole scales keep both drawings on the same pixels.
+    let longest = max(padded.width, padded.height)
+    let scale: CGFloat = longest <= 256 ? 2 : longest <= 1024 ? 1 : 0.5
+    guard let original = render(view, size: graphic.size, padded: padded, scale: scale, colorScheme: colorScheme)
+    else { return false }
+
+    let width = original.width, height = original.height
+    let drawn = pixels(width: width, height: height) { context in
+      context.scaleBy(x: scale, y: scale)
+      context.translateBy(x: padded.width / 2, y: padded.height / 2)
+      context.scaleBy(x: 1, y: -1)
+      graphic.draw(in: context)
+    }
+    let expected = pixels(width: width, height: height) { context in
+      context.draw(original, in: CGRect(x: 0, y: 0, width: width, height: height))
+    }
+    // Edges may land a fraction of a pixel apart, so a value is only missing when nothing right next to it comes close.
+    func isMissing(_ value: Int, near x: Int, _ y: Int, channel: Int, in image: [UInt8]) -> Bool {
+      if abs(value - Int(image[(y * width + x) * 4 + channel])) <= 40 { return false }
+      var low = 255, high = 0
+      for row in (y - 1)...(y + 1) {
+        for column in (x - 1)...(x + 1) {
+          let neighbor = Int(image[(row * width + column) * 4 + channel])
+          low = min(low, neighbor)
+          high = max(high, neighbor)
+        }
+      }
+      return value < low - 40 || value > high + 40
+    }
+    var inked = 0, different = 0
+    for y in 1..<max(1, height - 1) {
+      for x in 1..<max(1, width - 1) {
+        let pixel = (y * width + x) * 4
+        guard expected[pixel + 3] > 8 || drawn[pixel + 3] > 8 else { continue }
+
+        inked += 1
+        // Look both ways, so neither extra nor lost artwork goes unnoticed.
+        if (0..<4).contains(where: { channel in
+          isMissing(Int(drawn[pixel + channel]), near: x, y, channel: channel, in: expected)
+            || isMissing(Int(expected[pixel + channel]), near: x, y, channel: channel, in: drawn)
+        }) { different += 1 }
+      }
+    }
+    return Double(different) <= Double(inked) * tolerance
+  }
+
+  private static func pixels(width: Int, height: Int, draw: (CGContext) -> Void) -> [UInt8] {
+    var bytes = [UInt8](repeating: 0, count: width * height * 4)
+    bytes.withUnsafeMutableBytes { buffer in
+      guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+            let context = CGContext(
+              data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+              space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue,
+            ) else { return }
+
+      draw(context)
+    }
+    return bytes
+  }
+}
