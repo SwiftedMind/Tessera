@@ -264,6 +264,9 @@ enum OrganicShapePlacementEngine {
         maskConstraintMode: maskConstraintMode,
         pinnedColliders: fixedColliders,
         maximumClearance: orbit.map { orbit in { orbit.clearance(at: $0) } },
+        // Copies of a point are the same place, unless a region or mask lets only some of them through.
+        isWorthSampling: region == nil && alphaMask == nil ? orbit
+          .map { orbit in { orbit.representsItsCopies($0) } } : nil,
         minimumLiveClearance: minimumPossibleInradius,
         maximumTrackableRadius: max(maximumGeneratedBoundingRadius + maximumMinimumSpacing, 16),
       )
@@ -294,6 +297,17 @@ enum OrganicShapePlacementEngine {
     var activeFrontierIndices: [Int] = []
     activeFrontierIndices.reserveCapacity(remainingTargetCount)
     var placementAttemptIndex = 0
+    // A symmetric tile holds few decisions, so chance alone could leave out whole symbols. Each gets a turn first.
+    let cast = orbit == nil ? [] : cast(from: symbolDescriptors, areas: collisionAreaByID)
+    var openingCast = openingCast(from: cast, limit: denseProgressDenominator)
+    // Medium symbols need patience once the largest ones sit. Few take part, so this costs next to nothing.
+    let openingAttemptLimit = 40
+    var openingAttemptCount = 0
+    // Space only shrinks. A symbol that keeps missing hands its turns to those that still fit, so small ones fill the
+    // tile however rarely the pattern picks them.
+    var fittingCast = cast
+    var missCounts: [UUID: Int] = [:]
+    let missLimit = 12
     var mirroredPolygonCache: [MirroredPolygonKey: [CollisionPolygon]] = [:]
 
     // Adds an accepted symbol, with its symmetric copies, to everything later candidates are tested against.
@@ -355,7 +369,8 @@ enum OrganicShapePlacementEngine {
         max(placedProgress, DenseFillTuning.fillerRecoveryProgressFloor) :
         placedProgress
 
-      guard let selectedSymbol = pickSymbol(
+      let castMember = openingCast.last
+      guard var selectedSymbol = castMember?.symbol ?? pickSymbol(
         from: symbolDescriptors,
         symbolBoundingRadiusByID: symbolBoundingRadiusByID,
         minimumRadius: minimumKnownSymbolRadius,
@@ -374,11 +389,16 @@ enum OrganicShapePlacementEngine {
       var tentativeChoiceSequenceState = choiceSequenceState
       var didPlaceSymbol = false
       var didUseRescueSearch = false
-      if let selectedRenderSymbol = ShapePlacementEngine.resolveLeafSymbolDescriptor(
+      var pickedLeaf = castMember?.leaf ?? ShapePlacementEngine.resolveLeafSymbolDescriptor(
         from: selectedSymbol,
         randomGenerator: &choiceRandomGenerator,
         sequenceState: &tentativeChoiceSequenceState,
-      ), let selectedPolygons = polygonCache[selectedRenderSymbol.id] {
+      )
+      if castMember == nil, let leaf = pickedLeaf, missCounts[leaf.id, default: 0] >= missLimit,
+         let other = fittingCast.randomElement(using: &randomGenerator) {
+        (selectedSymbol, pickedLeaf) = other
+      }
+      if let selectedRenderSymbol = pickedLeaf, let selectedPolygons = polygonCache[selectedRenderSymbol.id] {
         let shouldUseRescueSearch = saturationStopState.shouldUseCandidateRescue || usesDenseFillerRecovery
         didUseRescueSearch = shouldUseRescueSearch
         let attemptPolicy = CandidateAttemptPolicy.make(
@@ -447,7 +467,7 @@ enum OrganicShapePlacementEngine {
               sparseMaskPointSampler: sparseMaskPointSampler,
               clearanceField: &clearanceField,
               requiredInradius: candidateEstInradius,
-              preferLargestGap: isDenseFill || saturationStopState.shouldPreferOpenCells,
+              preferLargestGap: castMember == nil && (isDenseFill || saturationStopState.shouldPreferOpenCells),
               diagnostics: diagnostics,
               using: &randomGenerator,
             )
@@ -581,6 +601,7 @@ enum OrganicShapePlacementEngine {
             diagnostics: diagnostics,
           ) else {
             diagnostics?.symbolCollisionRejects += 1
+            if orbit != nil { clearanceField?.recordMiss(at: position, inradius: candidateEstInradius) }
             continue
           }
 
@@ -604,6 +625,7 @@ enum OrganicShapePlacementEngine {
               diagnostics: diagnostics,
             ) else {
               diagnostics?.symbolCollisionRejects += 1
+              clearanceField?.recordMiss(at: position, inradius: candidateEstInradius)
               continue
             }
           }
@@ -647,6 +669,10 @@ enum OrganicShapePlacementEngine {
                 score: score,
               )
             }
+
+            // The snuggest place for the first symbol is always the one beside its own reflection. Any place that fits
+            // gives every seed a character of its own.
+            if orbit != nil, placedDescriptors.isEmpty { break }
 
             // Early accept once we have sampled several valid candidates and found a snug placement.
             let requiredValidCount = placementSearchProgress < DenseFillTuning.largerPhaseEnd
@@ -724,6 +750,20 @@ enum OrganicShapePlacementEngine {
         }
       }
 
+      if orbit != nil, castMember == nil, let pickedLeaf {
+        missCounts[pickedLeaf.id] = didPlaceSymbol ? 0 : missCounts[pickedLeaf.id, default: 0] + 1
+        if missCounts[pickedLeaf.id] == missLimit {
+          fittingCast.removeAll { $0.leaf.id == pickedLeaf.id }
+          if fittingCast.isEmpty { break }
+        }
+      }
+      if castMember != nil {
+        openingAttemptCount += 1
+        if didPlaceSymbol || openingAttemptCount == openingAttemptLimit {
+          openingCast.removeLast()
+          openingAttemptCount = 0
+        }
+      }
       if didPlaceSymbol {
         diagnostics?.placementSuccesses += 1
         if didUseRescueSearch {
@@ -736,7 +776,7 @@ enum OrganicShapePlacementEngine {
       diagnostics?.placementOuterAttempts = saturationStopState.outerAttempts
       placementAttemptIndex += 1
 
-      if reachedSaturationLimit {
+      if reachedSaturationLimit, orbit == nil {
         diagnostics?.terminatedForSaturation = true
         break
       }
@@ -756,7 +796,7 @@ enum OrganicShapePlacementEngine {
         orbit.copies(of: placement.position).filter { copy in
           (region?.contains(copy.position) ?? true) && (maskContains?(copy.position) ?? true)
         }
-        .map { placement.copied(to: $0, set: set) }
+        .map { placement.copied(to: $0, set: set, stretch: orbit.stretch) }
       }
     }
 
@@ -780,6 +820,29 @@ enum OrganicShapePlacementEngine {
     }
 
     return placedDescriptors
+  }
+
+  private typealias CastMember = (symbol: PlacementSymbolDescriptor, leaf: PlacementSymbolDescriptor.RenderDescriptor)
+
+  /// Every symbol that can appear, including the members of choices, with the largest last.
+  private static func cast(from symbols: [PlacementSymbolDescriptor], areas: [UUID: CGFloat]) -> [CastMember] {
+    func leaves(of symbol: PlacementSymbolDescriptor) -> [PlacementSymbolDescriptor.RenderDescriptor] {
+      guard symbol.weight.isFinite, symbol.weight > 0 else { return [] }
+
+      return symbol.renderDescriptor.map { [$0] } ?? symbol.choices.flatMap(leaves)
+    }
+    func area(_ leaf: PlacementSymbolDescriptor.RenderDescriptor) -> CGFloat {
+      areas[leaf.id, default: 0] * pow(CGFloat(leaf.resolvedScaleRange.upperBound), 2)
+    }
+    return symbols.flatMap { symbol in leaves(of: symbol).map { (symbol: symbol, leaf: $0) } }
+      .sorted { area($0.leaf) < area($1.leaf) }
+  }
+
+  /// The members that get a turn first. When there are more than `limit`, an even selection across all sizes stands in.
+  private static func openingCast(from cast: [CastMember], limit: Int) -> [CastMember] {
+    guard cast.count > limit, limit > 0 else { return cast }
+
+    return (1...limit).map { cast[$0 * cast.count / limit - 1] }
   }
 
   private struct MirroredPolygonKey: Hashable {

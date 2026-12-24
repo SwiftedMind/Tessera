@@ -41,6 +41,7 @@ struct OrganicClearanceField {
     maskConstraintMode: ShapePlacementMaskConstraint.Mode,
     pinnedColliders: [ShapePlacementEngine.PlacedCollider],
     maximumClearance: ((CGPoint) -> CGFloat)? = nil,
+    isWorthSampling: ((CGPoint) -> Bool)? = nil,
     minimumLiveClearance: CGFloat,
     maximumTrackableRadius: CGFloat,
   ) {
@@ -152,13 +153,16 @@ struct OrganicClearanceField {
       }
     }
 
+    let (columnWidth, rowHeight) = (cellWidth, cellHeight)
+    func center(of index: Int) -> CGPoint {
+      CGPoint(
+        x: CGFloat((Float(index % resolvedW) + 0.5) * columnWidth),
+        y: CGFloat((Float(index / resolvedW) + 0.5) * rowHeight),
+      )
+    }
     if let maximumClearance {
       for index in 0..<totalCells where gridClearance[index] > 0 {
-        let center = CGPoint(
-          x: CGFloat((Float(index % resolvedW) + 0.5) * cellWidth),
-          y: CGFloat((Float(index / resolvedW) + 0.5) * cellHeight),
-        )
-        gridClearance[index] = min(gridClearance[index], Float(maximumClearance(center)))
+        gridClearance[index] = min(gridClearance[index], Float(maximumClearance(center(of: index))))
       }
     }
 
@@ -186,7 +190,7 @@ struct OrganicClearanceField {
     liveCells.reserveCapacity(totalCells)
     let threshold = Float(max(minimumLiveClearance, 0)) - cellHalfDiagonal
     for idx in 0..<totalCells {
-      if clearance[idx] > threshold {
+      if clearance[idx] > threshold, isWorthSampling?(center(of: idx)) ?? true {
         liveCells.append(Int32(idx))
       }
     }
@@ -208,6 +212,18 @@ struct OrganicClearanceField {
       exclusionRadius: exclusion,
       influenceRadius: exclusion + max(influenceMargin, 1),
     )
+  }
+
+  /// Makes a cell where a symbol didn’t fit less attractive.
+  ///
+  /// The field knows symbols by their inscribed circles, so it takes the middle of a hollow or scattered one for open
+  /// space. Without this, a search for the largest gap would return there every time. The cell stays open to symbols
+  /// smaller than the one that missed, whose inscribed radius is `inradius`.
+  mutating func recordMiss(at point: CGPoint, inradius: CGFloat) {
+    let column = resolvedColumn(Int(floor(Float(point.x) * inverseCellWidth)))
+    let row = resolvedRow(Int(floor(Float(point.y) * inverseCellHeight)))
+    let index = row * width + column
+    clearance[index] = min(clearance[index], max(clearance[index] * 0.8, Float(inradius) * 0.6))
   }
 
   /// Fast conservative check: returns `true` if `point` is provably well inside the mask boundary

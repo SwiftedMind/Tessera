@@ -17,14 +17,26 @@ public struct PatternFit: Hashable, Sendable {
     case glass
     /// Lines that repeat each shape's outline into the open space.
     case echo
+    /// A printed dot screen that fades out towards the shapes.
+    case dots
+    /// One line through the middle of the space between neighbors.
+    case lines
+
+    /// Whether tiles come as close to each other as the shapes do, so the shapes have to keep their distance.
+    var needsRoomBetweenShapes: Bool {
+      switch self {
+      case .paper, .grow, .glass: true
+      case .echo, .dots, .lines: false
+      }
+    }
   }
 
   public var look: Look
   /// How much of the open space the tiles fill, from 0 (none) to 1 (all of it).
   public var amount: Double
-  /// The width of the space between neighboring tiles, or between the lines of an echo, in points.
+  /// The width of the space between neighboring tiles or of a line, or the distance between dots, in points.
   ///
-  /// Scatter keeps shapes at least this far apart, so tiles never pinch their artwork.
+  /// Scatter keeps shapes at least as far apart as their tiles, so those never pinch the artwork.
   public var gap: CGFloat
   /// Colors tiles may use. Each shape gets one that stands out from its artwork. Without any, tiles use the shapes'
   /// own colors.

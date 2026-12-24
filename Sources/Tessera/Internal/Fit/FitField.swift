@@ -299,6 +299,8 @@ extension FitField {
     var growth: CGFloat
     /// Repeats bands of this width, starting with an empty one.
     var band: CGFloat?
+    /// Leaves only a line of this width along the edge. Neighbors draw half of it each where they meet.
+    var line: CGFloat?
   }
 
   /// How far tiles reach to fill a share of the open space.
@@ -333,7 +335,7 @@ extension FitField {
 
   /// Outlines for every set of bounds, one per placement, measured from its center in the tile's directions.
   func outlines(_ bounds: [Bounds]) -> [[CGPath?]] {
-    let border = distancesToBorder(within: max(0, bounds.map(\.inset).max() ?? 0))
+    let border = distancesToBorder(within: max(0, bounds.map { $0.inset + ($0.line ?? 0) / 2 }.max() ?? 0))
     let count = placements.count
     var result = [CGPath?](repeating: nil, count: bounds.count * count)
     result.withUnsafeMutableBufferPointer { result in
@@ -360,6 +362,82 @@ extension FitField {
       }
     }
     return bounds.indices.map { Array(result[$0 * count..<($0 + 1) * count]) }
+  }
+
+  /// Round dots on a fixed screen, so they stay where they are and only change size while shapes move.
+  struct Dots {
+    /// About how far dots in a row are apart.
+    var spacing: CGFloat
+    /// Dots begin at this distance from the ink and have their full size at `end`.
+    var start: CGFloat, end: CGFloat
+  }
+
+  /// The dots closest to each placement, measured from its center. `size` is the whole tile before scaling.
+  func dots(_ dots: Dots, size: CGSize, scale: CGFloat, origin corner: CGPoint) -> [CGPath?] {
+    // Whole numbers of dots keep the seams, and multiples of four the mirror lines of symmetric patterns.
+    func count(_ length: CGFloat, _ spacing: CGFloat) -> CGFloat { max(4, (length / spacing / 4).rounded() * 4) }
+    let columns = count(size.width, max(2, dots.spacing))
+    let rows = count(size.height, size.width / columns)
+    let step = CGSize(width: size.width / columns * scale, height: size.height / rows * scale)
+    let largest = min(step.width, step.height) * 0.31, air = largest * 0.3
+    let start = dots.start * scale + air, end = max(start + largest, dots.end * scale)
+
+    let paths = placements.map { _ in CGMutablePath() }
+    let left = origin.x - self.step.width / 2, top = origin.y - self.step.height / 2
+    let area = CGRect(
+      x: left, y: top, width: CGFloat(self.columns) * self.step.width, height: CGFloat(self.rows) * self.step.height,
+    )
+    // Every other row moves over by half a step.
+    let firstRow = Int(((area.minY - corner.y) / step.height * 2 - 0.001).rounded(.up))
+    var row = firstRow
+    while true {
+      let y = corner.y + CGFloat(row) * step.height / 2
+      guard y < area.maxY - 0.001 * step.height else { break }
+
+      let shift = row.isMultiple(of: 2) ? 0 : 0.5
+      var column = ((area.minX - corner.x) / step.width - shift - 0.001).rounded(.up)
+      while true {
+        let x = corner.x + (column + shift) * step.width
+        guard x < area.maxX - 0.001 * step.width else { break }
+
+        column += 1
+        let point = CGPoint(x: x, y: y)
+        let (distance, owner) = measure(at: point)
+        guard owner != .none, distance > start else { continue }
+
+        let radius = min(largest * pow((distance - start) / (end - start), 0.75), largest, distance - air)
+        guard radius > largest * 0.22 else { continue }
+
+        let center = placements[owner.placement].center
+        paths[owner.placement].addEllipse(in: CGRect(
+          x: x + CGFloat(owner.column) * area.width - center.x - radius,
+          y: y + CGFloat(owner.row) * area.height - center.y - radius, width: radius * 2, height: radius * 2,
+        ))
+      }
+      row += 1
+    }
+    return paths.map { $0.isEmpty ? nil : $0 }
+  }
+
+  /// The distance to the closest ink between samples, and whose it is.
+  private func measure(at point: CGPoint) -> (distance: CGFloat, owner: Owner) {
+    let x = (point.x - origin.x) / step.width, y = (point.y - origin.y) / step.height
+    let column = Int(x.rounded(.down)), row = Int(y.rounded(.down))
+    let across = x - CGFloat(column), down = y - CGFloat(row)
+    func index(_ position: Int, _ count: Int) -> Int {
+      wraps ? (position % count + count) % count : max(0, min(count - 1, position))
+    }
+    func distance(_ column: Int, _ row: Int) -> CGFloat {
+      CGFloat(distances[index(row, rows) * columns + index(column, columns)])
+    }
+    let above = distance(column, row) * (1 - across) + distance(column + 1, row) * across
+    let below = distance(column, row + 1) * (1 - across) + distance(column + 1, row + 1) * across
+    // The closest sample may lie in the next tile, where the same shape goes by another name.
+    let sampleColumn = Int(x.rounded()), sampleRow = Int(y.rounded())
+    let owner = owners[index(sampleRow, rows) * columns + index(sampleColumn, columns)]
+    let tileColumn = wraps ? Int((CGFloat(sampleColumn) / CGFloat(columns)).rounded(.down)) : 0
+    let tileRow = wraps ? Int((CGFloat(sampleRow) / CGFloat(rows)).rounded(.down)) : 0
+    return (above * (1 - down) + below * down, owner.seenFrom(columns: tileColumn, rows: tileRow))
   }
 
   /// Points to the closest border, exact up to `limit` and capped a little beyond it.
@@ -562,6 +640,10 @@ private extension FitField {
               }
               let distance = distances[sample]
               var value = min((isOwned ? border : -border) - inset, growth - distance)
+              if let line = bounds.line.map({ Float($0) }) {
+                let edge = isOwned ? border : -border
+                value = min(value, -min(edge - line / 2, growth - distance - line))
+              }
               if band > 0 {
                 // Rings are centered one and a half bands from the ink and then every two.
                 let ring = max(0, ((distance / band - 1.5) / 2).rounded())

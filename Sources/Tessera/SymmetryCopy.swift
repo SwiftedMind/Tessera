@@ -15,14 +15,15 @@ public struct SymmetryCopy: Hashable, Sendable {
   // How the operation turns and flips a direction, kept because a drag carries thousands of them per frame.
   private let xx, xy, yx, yy: CGFloat
 
-  init(set: Int, surroundings: Int, operation: WallpaperOperation) {
+  /// - Parameter stretch: See ``WallpaperSymmetry/stretch(of:)``.
+  init(set: Int, surroundings: Int, operation: WallpaperOperation, stretch: CGFloat = 1) {
     self.set = set
     self.surroundings = surroundings
     self.operation = operation
     let cosine = CGFloat(cos(operation.rotationRadians)), sine = CGFloat(sin(operation.rotationRadians))
     xx = operation.flipX ? -cosine : cosine
-    yx = operation.flipX ? -sine : sine
-    xy = operation.flipY ? sine : -sine
+    yx = (operation.flipX ? -sine : sine) * stretch
+    xy = (operation.flipY ? sine : -sine) / stretch
     yy = operation.flipY ? -cosine : cosine
   }
 
@@ -39,7 +40,8 @@ public struct SymmetryCopy: Hashable, Sendable {
   /// Turns and mirrors a movement of this copy into the matching movement of `other`.
   public func carry(_ vector: CGVector, to other: Self) -> CGVector {
     // Undo this copy's turn and flip, then apply the other's. Shifts don't affect a direction.
-    let x = xx * vector.dx + yx * vector.dy, y = xy * vector.dx + yy * vector.dy
+    let side: CGFloat = xx * yy - xy * yx < 0 ? -1 : 1
+    let x = side * (yy * vector.dx - xy * vector.dy), y = side * (xx * vector.dy - yx * vector.dx)
     return CGVector(dx: other.xx * x + other.xy * y, dy: other.yx * x + other.yy * y)
   }
 }

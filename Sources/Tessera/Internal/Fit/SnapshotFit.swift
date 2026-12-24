@@ -50,6 +50,7 @@ struct SnapshotFit: Sendable {
   private(set) var tiles: [Layer: [Int: FitTile]] = [:]
   /// Points a tile may reach from its ink.
   private(set) var growth: CGFloat = 0
+  private var dots: FitField.Dots?
   /// The color between panes of glass.
   private(set) var lead: VectorGraphic.RGBA?
   /// How the tile is divided, kept only between refits because it takes a few megabytes.
@@ -172,10 +173,16 @@ extension SnapshotFit {
     guard let field = current else { return }
 
     growth = field.growth(filling: fit.amount)
+    if fit.look == .dots {
+      // Dots start in the most open spots and close in on the shapes from there.
+      let start = field.growth(filling: max(0, 0.55 - fit.amount))
+      let end = field.growth(filling: 0.98 - 0.36 * fit.amount)
+      dots = FitField.Dots(spacing: fit.gap, start: start, end: end)
+    }
     let colors = zip(sources, placements).map { source, placement in placement.shape.colors.tinted(source.tint) }
     let inks = FitInks(fit: fit, shapes: colors)
     lead = fit.look == .glass ? inks.lead : nil
-    let outlines = outlines(in: field)
+    let outlines = outlines(in: field, size: size)
     for (index, source) in sources.enumerated() {
       tiles[source.layer, default: [:]][source.entry] = FitTile(
         pane: outlines.panes[index].map { Path($0) }, lead: outlines.leads?[index].map { Path($0) },
@@ -185,9 +192,18 @@ extension SnapshotFit {
   }
 
   /// Every tile's outline, and the lead around it for glass. `scale` is how much larger than the snapshot the field is.
-  func outlines(in field: FitField, scale: CGFloat = 1) -> (panes: [CGPath?], leads: [CGPath?]?) {
+  /// `origin` is where the snapshot's corner lies in it.
+  func outlines(
+    in field: FitField, size: CGSize, scale: CGFloat = 1, origin: CGPoint = .zero,
+  ) -> (panes: [CGPath?], leads: [CGPath?]?) {
     let gap = fit.gap * scale, growth = growth * scale
     let hairline = max(field.step.width, field.step.height) / 2
+    if fit.look == .dots, let dots {
+      return (field.dots(dots, size: size, scale: scale, origin: origin), nil)
+    }
+    if fit.look == .lines {
+      return (field.outlines([.init(inset: -hairline, growth: growth + gap / 2, line: max(0.5 * scale, gap))])[0], nil)
+    }
     if fit.look == .echo {
       // The first ring starts a gap away from the ink, so the smallest amounts already show some of it.
       let band = max(1.5 * scale, gap)

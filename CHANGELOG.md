@@ -1,7 +1,7 @@
 ## [Unreleased]
 
 ### Added
-- **Fit.** `Pattern.fit` grows the space around every shape into a tile, from a loose outline to shapes that interlock completely. Choose cut paper, spreading ink, stained glass or echoing outlines. It works with every placement and symmetry, keeps an even gap, leaves the artwork as drawn and follows edits, compositions and vector exports. Where Make Room moves shapes, tiles grow again and close around the cleared area. `refitted(_:)` changes tiles without placing shapes again, fast enough for a slider.
+- **Fit.** `Pattern.fit` grows the space around every shape into a tile, from a loose outline to shapes that interlock completely. Choose cut paper, spreading ink, stained glass, echoing outlines, or a dot screen or lines between the shapes. It works with every placement and symmetry, keeps an even gap, leaves the artwork as drawn and follows edits, compositions and vector exports. Where Make Room moves shapes, tiles grow again and close around the cleared area. `refitted(_:)` changes tiles without placing shapes again, fast enough for a slider.
 - Limit scale and rotation fields to selected leaf symbols in organic, grid and lattice placements.
 - **Individual placements.** Read the original position, collider area and displayed center of a generated shape. Move, scale, turn, tint, copy and replace individual placements across repeats, compositions and exports.
 - **Symmetric copies.** `BasePlacement.symmetryCopy` tells which placements are copies of one motif and carries a movement from one to the others, so an edit can keep the layout symmetric.
@@ -13,7 +13,7 @@
 - `WallpaperSymmetry.requiredCellAspectRatio` returns the cell proportions a symmetry needs. Three- and six-fold symmetries need `.hexagonal` cells.
 
 ### Fixed
-- **Wallpaper symmetries.** Ten of the 17 lattice symmetries placed copies without the symmetry they name. All 17 are now exact, so patterns that use glide, centered, kaleidoscope, three-fold or six-fold symmetries look different.
+- **Wallpaper symmetries.** Ten of the 17 lattice symmetries placed copies without the symmetry they name. All 17 are now exact, so patterns that use glide, centered, kaleidoscope, three-fold or six-fold symmetries look different. Symmetric scatter gives every symbol, including each member of a choice, a turn before it fills up at random. On tiles without a symmetry’s natural proportions, copies now spread over the whole tile.
 - Overlapping grid cells now keep their drawing order across repeat edges. Hit testing follows the visible stacking order.
 
 ## [5.1.0]

@@ -24,8 +24,9 @@ struct LayerSymmetryOrbit: Sendable {
   private let columns: Int
   private let rows: Int
   private let operations: [WallpaperOperation]
+  let stretch: CGFloat
   /// When the cell has the proportions the group needs, one copy that fits proves all of them fit.
-  private let isExact: Bool
+  private var isExact: Bool { stretch == 1 }
 
   init?(symmetry: LayerSymmetry, tileSize: CGSize) {
     guard symmetry.isEnabled, tileSize.width > 0, tileSize.height > 0 else { return nil }
@@ -37,9 +38,7 @@ struct LayerSymmetryOrbit: Sendable {
     cellSize = cell
     operations = symmetry.group.operations(in: cell)
     count = operations.count * columns * rows
-    isExact = symmetry.group.requiredCellAspectRatio.map { ratio in
-      abs(max(cell.width, cell.height) / min(cell.width, cell.height) / CGFloat(ratio) - 1) < 0.0005
-    } ?? true
+    stretch = symmetry.group.stretch(of: cell)
 
     let samples = 24
     var largest: CGFloat = 0
@@ -51,7 +50,7 @@ struct LayerSymmetryOrbit: Sendable {
         )
         largest = max(
           largest,
-          Self.clearance(fromCenter: point, operations: operations, isExact: isExact, cellSize: cell),
+          Self.clearance(fromCenter: point, operations: operations, stretch: stretch, cellSize: cell),
         )
       }
     }
@@ -71,7 +70,7 @@ struct LayerSymmetryOrbit: Sendable {
       x: position.x - (CGFloat(column) + 0.5) * cellSize.width,
       y: position.y - (CGFloat(row) + 0.5) * cellSize.height,
     )
-    let offsets = operations.map { $0.apply(to: local, cellSize: cellSize) }
+    let offsets = operations.map { $0.apply(to: local, cellSize: cellSize, stretch: stretch) }
 
     var copies: [Copy] = []
     copies.reserveCapacity(count)
@@ -97,24 +96,41 @@ struct LayerSymmetryOrbit: Sendable {
     return copies
   }
 
+  /// Whether `position` is the one of its copies that stands for all of them.
+  func representsItsCopies(_ position: CGPoint) -> Bool {
+    guard position.x < cellSize.width, position.y < cellSize.height else { return false }
+
+    let local = CGPoint(x: position.x - cellSize.width / 2, y: position.y - cellSize.height / 2)
+    // Any uneven direction works. It only has to rank mirrored and turned copies differently.
+    func rank(_ point: CGPoint) -> CGFloat { point.x + point.y * 0.4142 }
+    return operations.allSatisfy { operation in
+      let copy = operation.apply(to: local, cellSize: cellSize, stretch: stretch)
+      let wrapped = CGPoint(
+        x: copy.x - (copy.x / cellSize.width).rounded() * cellSize.width,
+        y: copy.y - (copy.y / cellSize.height).rounded() * cellSize.height,
+      )
+      return rank(wrapped) <= rank(local) + 0.001
+    }
+  }
+
   /// Half the distance from `position` to its nearest copy: the room a motif has before it touches its own mirror.
   func clearance(at position: CGPoint) -> CGFloat {
     let local = CGPoint(
       x: position.x - ((position.x / cellSize.width).rounded(.down) + 0.5) * cellSize.width,
       y: position.y - ((position.y / cellSize.height).rounded(.down) + 0.5) * cellSize.height,
     )
-    return Self.clearance(fromCenter: local, operations: operations, isExact: isExact, cellSize: cellSize)
+    return Self.clearance(fromCenter: local, operations: operations, stretch: stretch, cellSize: cellSize)
   }
 
   private static func clearance(
     fromCenter point: CGPoint,
     operations: [WallpaperOperation],
-    isExact: Bool,
+    stretch: CGFloat,
     cellSize: CGSize,
   ) -> CGFloat {
-    let copies = operations.map { $0.apply(to: point, cellSize: cellSize) }
+    let copies = operations.map { $0.apply(to: point, cellSize: cellSize, stretch: stretch) }
     var nearest = min(cellSize.width, cellSize.height)
-    for (index, first) in copies.enumerated().prefix(isExact ? 1 : copies.count) {
+    for (index, first) in copies.enumerated().prefix(stretch == 1 ? 1 : copies.count) {
       for second in copies.dropFirst(index + 1) {
         var x = second.x - first.x, y = second.y - first.y
         x -= (x / cellSize.width).rounded() * cellSize.width
@@ -133,9 +149,14 @@ extension ShapePlacementEngine.PlacedSymbolDescriptor {
   }
 
   /// - Parameter set: Number shared by all copies of one motif.
-  func copied(to copy: LayerSymmetryOrbit.Copy, set: Int) -> Self {
+  func copied(to copy: LayerSymmetryOrbit.Copy, set: Int, stretch: CGFloat) -> Self {
     var descriptor = self
-    descriptor.symmetryCopy = SymmetryCopy(set: set, surroundings: copy.surroundings, operation: copy.operation)
+    descriptor.symmetryCopy = SymmetryCopy(
+      set: set,
+      surroundings: copy.surroundings,
+      operation: copy.operation,
+      stretch: stretch,
+    )
     descriptor.position = copy.position
     descriptor.rotationRadians = copy.operation.apply(toRotation: rotationRadians)
     if copy.operation.flipX { descriptor.scaleX.negate() }
@@ -192,7 +213,8 @@ enum LayerSymmetryEngine {
     for (set, placement) in placements.enumerated() {
       if Task.isCancelled { return expanded }
 
-      let copies = orbit.copies(of: placement.position).map { placement.copied(to: $0, set: set) }
+      let copies = orbit.copies(of: placement.position)
+        .map { placement.copied(to: $0, set: set, stretch: orbit.stretch) }
       let copyColliders = copies.map { copy in
         let shape = copy.drawnCollisionShape
         return ShapePlacementEngine.PlacedCollider(

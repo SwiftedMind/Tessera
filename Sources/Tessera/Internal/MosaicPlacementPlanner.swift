@@ -1175,7 +1175,8 @@ private extension MosaicPlacementPlanner {
 
   /// Keeps shapes at least as far apart as the space between their tiles, which would otherwise pinch the artwork.
   func reservingFitGap(_ placement: TesseraPlacement) -> TesseraPlacement {
-    guard case var .organic(options) = placement, let fit = inputs.pattern.fit, fit.amount > 0, fit.look != .echo
+    guard case var .organic(options) = placement, let fit = inputs.pattern.fit, fit.amount > 0,
+          fit.look.needsRoomBetweenShapes
     else { return placement }
 
     options.minimumSpacing = max(options.minimumSpacing, fit.gap)

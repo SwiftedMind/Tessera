@@ -72,6 +72,75 @@ struct PatternFitTests {
     }
   }
 
+  /// Dots and lines are printed between the shapes, so they repeat every reflection and leave the artwork alone.
+  @Test(arguments: [PatternFit.Look.dots, .lines])
+  func `Prints between shapes mirror exactly and stay off the ink`(look: PatternFit.Look) async throws {
+    let snapshot = try await Self.snapshot(
+      fit: .init(look: look, gap: look == .dots ? 9 : 2), symmetry: .init(group: .kaleidoscope4, columns: 1, rows: 1),
+    )
+    let model = snapshot.renderModel
+    let tiles = try #require(model.fit?.tiles[.base])
+    var prints: [(path: Path, center: CGPoint)] = []
+    var centers: [CGPoint] = []
+    for (index, entry) in model.baseDrawing.entries.enumerated() {
+      guard case let .generated(placement, _) = entry else { continue }
+
+      for x in -1...1 {
+        for y in -1...1 {
+          let center = CGPoint(x: placement.position.x + CGFloat(x) * 240, y: placement.position.y + CGFloat(y) * 240)
+          centers.append(center)
+          for piece in tiles[index]?.pieces ?? [] { prints.append((piece.path, center)) }
+        }
+      }
+    }
+    func isPrinted(_ x: CGFloat, _ y: CGFloat) -> Bool {
+      prints.contains { $0.path.contains(CGPoint(x: x - $0.center.x, y: y - $0.center.y)) }
+    }
+
+    var printed = 0, total = 0, unlike = 0, onInk = 0
+    for x in stride(from: CGFloat(1.5), to: 120, by: 3) {
+      for y in stride(from: CGFloat(1.5), to: 120, by: 3) {
+        let isInked = isPrinted(x, y)
+        total += 1
+        printed += isInked ? 1 : 0
+        unlike += isPrinted(240 - x, y) == isInked && isPrinted(y, x) == isInked ? 0 : 1
+        onInk += isInked && centers.contains { hypot($0.x - x, $0.y - y) < 10 } ? 1 : 0
+      }
+    }
+    #expect(printed > total / 50)
+    #expect(onInk == 0)
+    // Points right on an edge may fall on either side of it.
+    #expect(unlike <= total / 100)
+  }
+
+  @Test(arguments: [PatternFit.Look.echo, .dots, .lines])
+  func `Prints between shapes leave Scatter as it was`(look: PatternFit.Look) async throws {
+    let plain = try await Self.snapshot(fit: .init(amount: 0))
+    let printed = try await Self.snapshot(fit: .init(look: look, gap: 24))
+    #expect(printed.renderModel.fit != nil)
+    #expect(printed.renderModel.basePlacements.map(\.position) == plain.renderModel.basePlacements.map(\.position))
+  }
+
+  @Test
+  func `A line is even and runs halfway between its neighbors`() throws {
+    let shape = try #require(FitShape(Self.dot(radius: 10)))
+    let size = CGSize(width: 400, height: 400)
+    let field = try #require(FitField(
+      placements: [160.0, 240].map {
+        .init(shape: shape, center: CGPoint(x: $0, y: 200), rotation: 0, scaleX: 1, scaleY: 1)
+      },
+      size: size, wraps: false, margin: 3,
+    ))
+    let lines = field.outlines([.init(inset: -0.5, growth: .infinity, line: 6)])[0]
+    for y in stride(from: -60.0, through: 60, by: 5) {
+      for (toBorder, isInside) in [(1.0, true), (2.7, true), (3.3, false), (8, false)] {
+        // Each neighbor brings its own half.
+        #expect(lines[0]?.contains(CGPoint(x: 40 - toBorder, y: y)) == isInside)
+        #expect(lines[1]?.contains(CGPoint(x: toBorder - 40, y: y)) == isInside)
+      }
+    }
+  }
+
   @Test
   func `Tiles follow a moved shape and disappear at zero`() async throws {
     let snapshot = try await Self.snapshot(fit: .init(gap: 4))

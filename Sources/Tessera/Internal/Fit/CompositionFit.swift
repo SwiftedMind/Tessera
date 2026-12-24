@@ -202,7 +202,9 @@ final class FitRegrowth: Sendable {
       placements: placements, size: composition.size, wraps: false, margin: fit.fit.gap * composition.scale / 2,
       samples: samples,
     ) {
-      let outlines = fit.outlines(in: field, scale: composition.scale)
+      let outlines = fit.outlines(
+        in: field, size: composition.snapshot.size, scale: composition.scale, origin: composition.origin,
+      )
       for (index, copy) in indices.enumerated() {
         panes[copy] = outlines.panes[index]
         leads[copy] = outlines.leads?[index]

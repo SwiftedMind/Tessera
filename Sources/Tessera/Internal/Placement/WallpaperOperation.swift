@@ -18,13 +18,15 @@ struct WallpaperOperation: Hashable, Sendable {
   }
 
   /// Applies the operation to a point measured from the cell center.
-  func apply(to point: CGPoint, cellSize: CGSize) -> CGPoint {
+  ///
+  /// - Parameter stretch: See ``WallpaperSymmetry/stretch(of:)``.
+  func apply(to point: CGPoint, cellSize: CGSize, stretch: CGFloat = 1) -> CGPoint {
     let x = flipX ? -point.x : point.x
     let y = flipY ? -point.y : point.y
     let cosine = CGFloat(cos(rotationRadians)), sine = CGFloat(sin(rotationRadians))
     return CGPoint(
-      x: x * cosine - y * sine + CGFloat(shiftX) * cellSize.width,
-      y: x * sine + y * cosine + CGFloat(shiftY) * cellSize.height,
+      x: x * cosine - y * sine / stretch + CGFloat(shiftX) * cellSize.width,
+      y: x * sine * stretch + y * cosine + CGFloat(shiftY) * cellSize.height,
     )
   }
 
@@ -93,6 +95,18 @@ extension WallpaperSymmetry {
     case .hex6: centered(turns(6))
     case .hexKaleidoscope6: centered(turns(6, mirroring: flipX))
     }
+  }
+
+  /// How much taller the cell is than the proportions the group needs, or 1 when it has them.
+  ///
+  /// Turns only cover the tile evenly in a square or honeycomb cell. In any other, the circle a turn follows has to
+  /// stretch along with the cell, or copies crowd in some places and leave others empty.
+  func stretch(of cellSize: CGSize) -> CGFloat {
+    guard let ratio = requiredCellAspectRatio, cellSize.width > 0, cellSize.height > 0 else { return 1 }
+
+    let needed = cellSize.width > cellSize.height ? 1 / CGFloat(ratio) : CGFloat(ratio)
+    let stretch = cellSize.height / cellSize.width / needed
+    return abs(stretch - 1) < 0.0005 ? 1 : stretch
   }
 
   var usesHoneycomb: Bool {

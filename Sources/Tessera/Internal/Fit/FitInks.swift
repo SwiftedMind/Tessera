@@ -12,6 +12,8 @@ struct FitInks {
   /// Whether every shape has enough of a second color to be seen on its main one.
   private let growsSolid: Bool
   private let choices: [VectorGraphic.RGBA]
+  /// The one color of a dot screen or line work, as different from the shapes as the palette allows.
+  private let print: VectorGraphic.RGBA
   let lead: VectorGraphic.RGBA
 
   init(fit: PatternFit, shapes: [[FitShape.Share]]) {
@@ -32,6 +34,20 @@ struct FitInks {
     }
     let darkest = choices.min { $0.lightness < $1.lightness }
     lead = darkest.map { $0.lightness < 0.27 ? $0 : $0.mixed(with: Self.black, 1 - 0.2 / $0.lightness) } ?? Self.black
+    print = choices
+      .filter { $0.difference(to: fit.ground) >= 0.1 }
+      .max { first, second in
+        func strength(_ ink: VectorGraphic.RGBA) -> Double {
+          let contrast = shapes.map { Self.contrast(ink, $0) }.min() ?? 1
+          // Where shapes use the whole palette already, the rarest color runs into the fewest of them.
+          let lookalikes = shapes.joined().reduce(0) { sum, share in
+            sum + share.amount * max(0, 1 - ink.difference(to: share.color) / 0.2)
+          }
+          return min(contrast, 0.2) * 2 + min(ink.difference(to: fit.ground), 0.4)
+            - lookalikes / Double(max(1, shapes.count))
+        }
+        return strength(first) < strength(second)
+      } ?? fit.ground.mixed(with: fit.ground.lightness > 0.5 ? Self.black : .init(red: 1, green: 1, blue: 1), 0.4)
     sharedPaper = choices
       .filter { ink in ink.difference(to: fit.ground) >= 0.1 }
       .map { ink in (ink, shapes.map { Self.contrast(ink, $0) }.min() ?? 1) }
@@ -51,6 +67,8 @@ struct FitInks {
     case .echo:
       if main.difference(to: fit.ground) >= 0.12 { return main }
       return best(for: colors, behind: fit.ground) ?? tint(of: main)
+    case .dots, .lines:
+      return print
     case .paper:
       return sharedPaper ?? best(for: colors, behind: fit.ground) ?? tint(of: main)
     case .glass:

@@ -98,6 +98,77 @@ struct WallpaperGroupTests {
     }
   }
 
+  /// A mix arrives as one symbol with choices. A kaleidoscope has room for few sets, and chance used to leave out the
+  /// largest members, which nothing can replace once small ones have taken the space.
+  @Test(arguments: 1...12 as ClosedRange<UInt64>)
+  func `A kaleidoscope uses every member of a mix`(seed: UInt64) async throws {
+    let radii: [CGFloat] = [26, 18, 12, 9, 5]
+    let members = radii.map { radius in
+      Symbol(id: UUID(), collider: .shape(.circle(center: .zero, radius: radius))) {
+        Circle().frame(width: radius * 2, height: radius * 2)
+      }
+    }
+    let pattern = Pattern(
+      symbols: [Symbol(choiceStrategy: .weightedRandom, choices: members)],
+      placement: .organic(minimumSpacing: 4, density: 0.8, fillStrategy: .dense),
+      symmetry: LayerSymmetry(group: .kaleidoscope4, columns: 2, rows: 2),
+    )
+    let snapshot = try await TesseraRenderer(pattern).makeSnapshot(
+      mode: .tile(size: CGSize(width: 480, height: 480)),
+      seed: .fixed(seed),
+    )
+    #expect(Set(snapshot.renderModel.basePlacements.map(\.renderSymbolId)) == Set(members.map(\.id)))
+    #expect(snapshot.layoutMetrics().overlappingPairCount == 0)
+  }
+
+  /// Once large shapes run out of room, small ones get the remaining turns, even when the mix rarely picks them.
+  @Test(arguments: 1...6 as ClosedRange<UInt64>)
+  func `Rare small shapes fill what large ones leave`(seed: UInt64) async throws {
+    let members = [(CGFloat(60), 1.0), (8, 0.01)].map { radius, weight in
+      Symbol(id: UUID(), weight: weight, collisionShape: .circle(center: .zero, radius: radius)) {
+        Circle().frame(width: radius * 2, height: radius * 2)
+      }
+    }
+    let pattern = Pattern(
+      symbols: [Symbol(choiceStrategy: .weightedRandom, choices: members)],
+      placement: .organic(minimumSpacing: 8, density: 0.9, fillStrategy: .dense),
+      symmetry: LayerSymmetry(group: .kaleidoscope4, columns: 1, rows: 1),
+    )
+    let snapshot = try await TesseraRenderer(pattern).makeSnapshot(
+      mode: .tile(size: CGSize(width: 720, height: 720)),
+      seed: .fixed(seed),
+    )
+    #expect(snapshot.renderModel.basePlacements.count { $0.renderSymbolId == members[1].id } > 160)
+  }
+
+  /// A square tile can’t hold regular hexagons. Copies still have to cover all of it instead of leaving bare stripes.
+  @Test(arguments: [(WallpaperSymmetry.hexKaleidoscope6, 1, 2), (.hex6, 1, 2), (.triad3, 1, 2), (.kaleidoscope4, 3, 2)])
+  func `Copies cover a tile whose cells have the wrong proportions`(
+    symmetry: WallpaperSymmetry,
+    columns: Int,
+    rows: Int,
+  ) throws {
+    let size = CGSize(width: 720, height: 720)
+    let orbit = try #require(LayerSymmetryOrbit(
+      symmetry: LayerSymmetry(group: symmetry, columns: columns, rows: rows),
+      tileSize: size,
+    ))
+    // Drop evenly spaced points into the region that stands for the others and count where their copies land.
+    var counts = Array(repeating: 0, count: 36)
+    for row in 0..<180 {
+      for column in 0..<180 {
+        let point = CGPoint(x: CGFloat(column) * 4 + 1.3, y: CGFloat(row) * 4 + 0.9)
+        guard orbit.representsItsCopies(point) else { continue }
+
+        for copy in orbit.copies(of: point) {
+          counts[min(5, Int(copy.position.y / 120)) * 6 + min(5, Int(copy.position.x / 120))] += 1
+        }
+      }
+    }
+    #expect(Double(counts.min() ?? 0) > 0.93 * 900)
+    #expect(Double(counts.max() ?? 0) < 1.07 * 900)
+  }
+
   /// Moves one shape, carries the movement to its copies and looks for the group again.
   @Test(arguments: WallpaperSymmetry.allCases.filter { $0 != .none }, [false, true])
   func `Copies follow a moved shape without breaking the symmetry`(
