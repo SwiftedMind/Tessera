@@ -471,6 +471,8 @@ public enum TesseraKineticExporter {
   }
 
   /// Exports a 60 fps seamless-loop H.264 MP4 video of a kinetic `TesseraSnapshot`.
+  ///
+  /// The snapshot fills `pixelSize`. Where their proportions differ, its edges are cut off evenly.
   @MainActor
   public static func exportLoopingMP4(
     snapshot: TesseraSnapshot,
@@ -480,6 +482,67 @@ public enum TesseraKineticExporter {
     durationSeconds: Double = 3.6,
     framesPerSecond: Int32 = 60,
     backgroundColor: Color? = nil,
+  ) async throws -> URL {
+    let size = snapshot.size.cropped(toProportionsOf: pixelSize)
+    return try await exportLoopingMP4(
+      to: outputURL, size: size, pixelSize: pixelSize, durationSeconds: durationSeconds,
+      framesPerSecond: framesPerSecond,
+    ) { FrameView(snapshot: snapshot.at(time: $0, motion: motion), size: size, background: backgroundColor) }
+  }
+
+  /// Exports a star layout that rearranges itself as a seamless looping MP4 video.
+  ///
+  /// - Parameter durationSeconds: `nil` uses the loop's own pace.
+  @MainActor
+  @discardableResult
+  public static func exportLoopingMP4(
+    loop: TesseraShiftLoop,
+    to outputURL: URL,
+    pixelSize: CGSize,
+    durationSeconds: Double? = nil,
+    framesPerSecond: Int32 = 60,
+    backgroundColor: Color? = nil,
+  ) async throws -> URL {
+    let size = loop.size.cropped(toProportionsOf: pixelSize)
+    return try await exportLoopingMP4(
+      to: outputURL, size: size, pixelSize: pixelSize, durationSeconds: durationSeconds ?? loop.duration,
+      framesPerSecond: framesPerSecond,
+    ) { time in
+      let snapshot = await Task.detached { loop.snapshot(at: time) }.value
+      return FrameView(snapshot: snapshot, size: size, background: backgroundColor)
+    }
+  }
+
+  private struct FrameView: View {
+    let snapshot: TesseraSnapshot
+    let size: CGSize
+    let background: Color?
+
+    var body: some View {
+      TesseraSnapshotView(snapshot: snapshot)
+        .frame(width: snapshot.size.width, height: snapshot.size.height)
+        .frame(width: size.width, height: size.height)
+        .background(background ?? .clear)
+        .clipped()
+    }
+  }
+
+  /// Exports any view that changes over time as a seamless looping MP4 video, for example a pattern on a designed page.
+  ///
+  /// - Parameters:
+  ///   - size: The size `content` is laid out in. It should have the proportions of `pixelSize`.
+  ///   - onProgress: Called with the finished share of the video, from `0` to `1`.
+  ///   - content: The view at a time from `0` up to, but not including, `1`.
+  @MainActor
+  @discardableResult
+  public static func exportLoopingMP4(
+    to outputURL: URL,
+    size: CGSize,
+    pixelSize: CGSize,
+    durationSeconds: Double,
+    framesPerSecond: Int32 = 60,
+    onProgress: (Double) -> Void = { _ in },
+    content: (Double) async throws -> some View,
   ) async throws -> URL {
     try? FileManager.default.removeItem(at: outputURL)
     let w = max(2, Int((pixelSize.width / 2).rounded()) * 2)
@@ -516,7 +579,7 @@ public enum TesseraKineticExporter {
 
     let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
     let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-    let scale = CGFloat(w) / max(1, snapshot.size.width)
+    let scale = CGFloat(w) / max(1, size.width)
 
     for frameIdx in 0..<totalFrames {
       try Task.checkCancellation()
@@ -524,15 +587,10 @@ public enum TesseraKineticExporter {
         try await Task.sleep(for: .milliseconds(2))
       }
       let t = Double(frameIdx) / Double(totalFrames)
-      let frameSnap = snapshot.at(time: t, motion: motion)
-      let view = ZStack {
-        if let backgroundColor { backgroundColor }
-        TesseraSnapshotView(snapshot: frameSnap)
-      }
-      .frame(width: snapshot.size.width, height: snapshot.size.height)
-      let renderer = ImageRenderer(content: view)
+      onProgress(t)
+      let renderer = try await ImageRenderer(content: content(t).frame(width: size.width, height: size.height))
       renderer.scale = scale
-      renderer.isOpaque = backgroundColor != nil
+      renderer.isOpaque = true
       guard let cgImage = renderer.cgImage, let pool = adaptor.pixelBufferPool else { continue }
 
       var pxOut: CVPixelBuffer?
@@ -559,5 +617,15 @@ public enum TesseraKineticExporter {
     input.markAsFinished()
     await withCheckedContinuation { cont in writer.finishWriting { cont.resume() } }
     return outputURL
+  }
+}
+
+private extension CGSize {
+  /// The largest area with the proportions of `other`.
+  func cropped(toProportionsOf other: CGSize) -> CGSize {
+    guard other.width > 0, other.height > 0 else { return self }
+
+    let scale = min(width / other.width, height / other.height)
+    return CGSize(width: other.width * scale, height: other.height * scale)
   }
 }

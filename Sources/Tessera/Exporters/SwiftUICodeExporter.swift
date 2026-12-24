@@ -62,13 +62,17 @@ public enum TesseraSwiftUICodeExporter {
       lines.append("      symbols: baseSymbols,")
       lines.append("      placement: \(placementExpression(pattern.placement, indent: "      ")),")
       if pattern.offset != .zero {
-        lines.append("      offset: CGSize(width: \(fmt(pattern.offset.width)), height: \(fmt(pattern.offset.height))),")
+        lines
+          .append("      offset: CGSize(width: \(fmt(pattern.offset.width)), height: \(fmt(pattern.offset.height))),")
       }
       if pattern.blendMode != .normal {
         lines.append("      blendMode: .\(pattern.blendMode.rawValue),")
       }
       if pattern.symmetry.isEnabled {
-        lines.append("      symmetry: LayerSymmetry(group: .\(pattern.symmetry.group.rawValue), columns: \(pattern.symmetry.columns), rows: \(pattern.symmetry.rows)),")
+        lines
+          .append(
+            "      symmetry: LayerSymmetry(group: .\(pattern.symmetry.group.rawValue), columns: \(pattern.symmetry.columns), rows: \(pattern.symmetry.rows)),",
+          )
       }
       lines.append("    )")
     } else {
@@ -134,7 +138,7 @@ public enum TesseraSwiftUICodeExporter {
   private static func placementExpression(_ placement: TesseraPlacement, indent: String) -> String {
     switch placement {
     case let .organic(o):
-      let fill: String = switch o.fillStrategy {
+      let fill = switch o.fillStrategy {
       case .rejection: ".rejection"
       case .dense: ".dense"
       case .blueNoise: ".blueNoise"
@@ -179,6 +183,7 @@ public enum TesseraSwiftUICodeExporter {
     case let .voronoi(n, r, s): ".voronoi(cellCount: \(n), relaxationIterations: \(r), seed: \(s))"
     case let .bsp(m, p, s): ".bsp(minCellFraction: \(fmt(m)), splitProbability: \(fmt(p)), seed: \(s))"
     case let .rhythm(r, a): ".rhythm(.\(r), amount: \(fmt(a)))"
+    case let .star(star, shift): ".star(.\(star), shift: \(fmt(shift)))"
     case let .custom(u, v): ".custom(basisU: CGVector(dx: \(fmt(u.dx)), dy: \(fmt(u.dy))), basisV: CGVector(dx: \(fmt(v.dx)), dy: \(fmt(v.dy))))"
     }
   }
@@ -203,6 +208,7 @@ public enum TesseraSwiftUICodeExporter {
     guard cleaned.count == 6, let val = UInt32(cleaned, radix: 16) else {
       return "red: 0.1, green: 0.1, blue: 0.12"
     }
+
     let r = Double((val >> 16) & 0xFF) / 255
     let g = Double((val >> 8) & 0xFF) / 255
     let b = Double(val & 0xFF) / 255

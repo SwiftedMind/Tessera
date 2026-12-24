@@ -168,7 +168,7 @@ public extension TesseraRenderer {
   }
 }
 
-private extension TesseraRenderer {
+extension TesseraRenderer {
   func resolveSeed(_ seed: Seed) -> UInt64 {
     switch seed {
     case .automatic:
@@ -177,7 +177,9 @@ private extension TesseraRenderer {
       value
     }
   }
+}
 
+private extension TesseraRenderer {
   func resolveSize(for mode: Mode) throws -> CGSize {
     switch mode {
     case let .tile(size), let .tiled(tileSize: size):

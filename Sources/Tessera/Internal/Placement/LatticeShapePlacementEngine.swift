@@ -20,6 +20,8 @@ enum LatticeShapePlacementEngine {
     var cellRow: Int
     var cellColumn: Int
     var subIndex: Int
+    /// The spot in a star layout. Its size and turn depend on the shape that goes there.
+    var star: StarLayout.Site?
   }
 
   /// Generates placed symbol descriptors for a generalized lattice configuration.
@@ -49,6 +51,19 @@ enum LatticeShapePlacementEngine {
     // 1. Collect all placement sites (respecting lattice geometry + optional quadtree subdivision).
     var sites: [LatticeSite] = []
     sites.reserveCapacity(totalCellCount * configuration.geometry.sitesPerCell)
+    var starLayout: StarLayout?
+    if case let .star(star, shift) = configuration.geometry {
+      starLayout = StarLayout(
+        star, in: placementRect.size, edge: min(resolvedGrid.cellSize.width, resolvedGrid.cellSize.height),
+        shift: shift, seed: configuration.seed, wraps: edgeBehavior == .seamlessWrapping,
+      )
+      sites = (starLayout?.sites ?? []).enumerated().map { index, site in
+        LatticeSite(
+          position: site.position, baseRotationDegrees: site.turn * 180 / .pi, scaleMultiplier: 1,
+          flipX: false, flipY: false, cellRow: site.kind, cellColumn: site.star, subIndex: index, star: site,
+        )
+      }
+    }
     collectSites(
       in: resolvedGrid,
       geometry: configuration.geometry,
@@ -102,6 +117,24 @@ enum LatticeShapePlacementEngine {
       cache[leaf.id] = CollisionMath.polygons(for: leaf.collisionShape)
     }
 
+    // In a star layout every shape fills its spot as well as its outline allows.
+    let outlines = polygonCache.mapValues { polygons in polygons.flatMap(\.points) }
+    let largestSpan = outlines.values.map { outline in
+      let box: CGRect = outline.boundingBox
+      return max(box.width, box.height)
+    }.max() ?? 0
+    let starShapes: [(symbol: Int, id: UUID)?]?
+    if case let .star(star, _) = configuration.geometry, configuration.symbolOrder == .spots {
+      // A Mix has a shape for every kind of spot too, so its members are assigned one by one.
+      let leaves = symbolDescriptors.enumerated().flatMap { index, symbol in
+        symbol.renderableLeafDescriptors.map { (symbol: index, id: $0.id) }
+      }
+      let assignment = StarLayout.Assignment(outlines: leaves.map { outlines[$0.id] ?? [] }, star: star)
+      starShapes = assignment.shapes(for: sites.compactMap(\.star)).map { $0.map { leaves[$0] } }
+    } else {
+      starShapes = nil
+    }
+
     let pinnedColliders: [PlacedCollider] = pinnedSymbolDescriptors.map { pinned in
       let transform = CollisionTransform(
         position: pinned.position,
@@ -139,9 +172,13 @@ enum LatticeShapePlacementEngine {
         return placed
       }
 
-      let selectedSymbolIndex = resolvedSymbolIndex(
+      let starLeaf = starShapes.flatMap { $0[site.subIndex] }
+      // No shape suits the center of a star.
+      if starShapes != nil, starLeaf == nil { continue }
+
+      let selectedSymbolIndex = starLeaf?.symbol ?? resolvedSymbolIndex(
         order: configuration.symbolOrder,
-        siteIndex: siteIndex,
+        siteIndex: configuration.symbolOrder == .spots ? site.subIndex : siteIndex,
         row: site.cellRow,
         column: site.cellColumn,
         rowCount: resolvedGrid.rowCount,
@@ -164,12 +201,28 @@ enum LatticeShapePlacementEngine {
       )
       var choiceRNG = SeededGenerator(seed: choiceSeed)
       var tentativeChoiceState = choiceSequenceState
-      guard let renderSymbol = ShapePlacementEngine.resolveLeafSymbolDescriptor(
+      let assignedLeaf = starLeaf.flatMap { leaf in renderableLeaves.first { $0.id == leaf.id } }
+      guard let renderSymbol = assignedLeaf ?? ShapePlacementEngine.resolveLeafSymbolDescriptor(
         from: selectedSymbol,
         randomGenerator: &choiceRNG,
         sequenceState: &tentativeChoiceState,
       ), let polygons = polygonCache[renderSymbol.id] else {
         continue
+      }
+
+      var site = site
+      if let spot = site.star, let starLayout, let outline = outlines[renderSymbol.id] {
+        let box = outline.boundingBox
+        let span = max(box.width, box.height), isWide = box.height < box.width * 0.75
+        if span > 0 {
+          let edge = min(starLayout.edge.width, starLayout.edge.height)
+          let cell = min(resolvedGrid.cellSize.width, resolvedGrid.cellSize.height)
+          // The spot sets the size. A shape that is smaller than the others only stays a little smaller.
+          let family = pow(span / largestSpan, 0.35)
+          site.scaleMultiplier = starLayout.room(for: spot.kind).scale(for: outline, isTurned: isWide)
+            * edge * largestSpan * family / cell
+        }
+        if isWide, spot.kind > 0 { site.baseRotationDegrees += 90 }
       }
 
       let phaseSymbolID = configuration.symbolPhases[renderSymbol.id] == nil
@@ -334,6 +387,7 @@ enum LatticeShapePlacementEngine {
                 operation: copy.operation,
               )
               : nil,
+            spotNumber: site.star?.spot.number,
             collisionShape: renderSymbol.collisionShape,
           ),
         )
@@ -456,7 +510,7 @@ enum LatticeShapePlacementEngine {
             colCount += 1
           }
         case .square, .diamond, .hexagonal, .herringbone, .rhythm, .cairoPentagonal,
-             .kagome, .truncatedSquare, .snubSquare, .voronoi, .bsp, .custom:
+             .kagome, .truncatedSquare, .snubSquare, .voronoi, .bsp, .star, .custom:
           break
         }
       }
@@ -558,6 +612,9 @@ enum LatticeShapePlacementEngine {
           subIndex: i,
         ))
       }
+      return
+
+    case .star:
       return
 
     default:
@@ -946,7 +1003,7 @@ enum LatticeShapePlacementEngine {
         ))
       }
 
-    case .voronoi, .bsp:
+    case .voronoi, .bsp, .star:
       break
 
     case let .custom(basisU, basisV):
@@ -989,7 +1046,7 @@ enum LatticeShapePlacementEngine {
     seed: UInt64,
   ) -> Int {
     switch order {
-    case .rowMajor:
+    case .rowMajor, .spots:
       return siteIndex
     case .columnMajor:
       return column * max(1, rowCount) + row

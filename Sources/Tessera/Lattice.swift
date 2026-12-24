@@ -37,6 +37,11 @@ public enum LatticeGeometry: Hashable, Sendable {
   case voronoi(cellCount: Int = 12, relaxationIterations: Int = 3, seed: UInt64 = 0)
   /// Seamless irregular Mondrian / Tatami binary-space-partitioned rectangles.
   case bsp(minCellFraction: Double = 0.16, splitProbability: Double = 0.72, seed: UInt64 = 0)
+  /// Stars that no repeating grid can have. `shift` rearranges them and returns to the start at `1`.
+  ///
+  /// Rows and columns set the length of a star's edge. The layout adapts to the shapes: round ones go to the centers of
+  /// stars and slim ones point away from them when `LatticeSymbolOrder` is `.spots`.
+  case star(LatticeStar, shift: Double = 0)
   /// Custom 2D Bravais lattice defined by two basis vectors in cell-size units.
   ///
   /// For example, `(dx: 1, dy: 0)` and `(dx: 0.5, dy: 1)` reproduces a half-shifted brick lattice.
@@ -46,7 +51,7 @@ public enum LatticeGeometry: Hashable, Sendable {
   public var sitesPerCell: Int {
     switch self {
     case let .rhythm(rhythm, _): rhythm.sitesPerCell
-    case .square, .brick, .halfDrop, .custom:
+    case .square, .brick, .halfDrop, .custom, .star:
       1
     case .diamond, .hexagonal, .triangular, .herringbone, .basketweave, .truncatedSquare:
       2
@@ -72,7 +77,7 @@ public enum LatticeGeometry: Hashable, Sendable {
       3.0.squareRoot()
     case let .rhythm(rhythm, _): rhythm.naturalCellAspectRatio
     case .square, .brick, .halfDrop, .diamond, .triangular, .herringbone, .basketweave,
-         .cairoPentagonal, .truncatedSquare, .snubSquare, .voronoi, .bsp, .custom:
+         .cairoPentagonal, .truncatedSquare, .snubSquare, .voronoi, .bsp, .star, .custom:
       1
     }
   }
@@ -342,6 +347,8 @@ public enum LatticeSymbolOrder: Hashable, Sendable {
   case shuffle
   /// Weighted random choice per cell.
   case randomWeightedPerCell
+  /// Every kind of spot in the geometry has its own shape. In a star layout, shapes go where their outline fits best.
+  case spots
   /// Periodic 2D symbol-index matrix repeating modulo `(matrix.count, row.count)` — ideal for twill,
   /// houndstooth, tartan, and pixel-art rhythms.
   case matrix([[Int]])

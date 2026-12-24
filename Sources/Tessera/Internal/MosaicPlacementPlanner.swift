@@ -608,8 +608,9 @@ private extension MosaicPlacementPlanner {
     let isGrid = if case .grid = placement { true } else { false }
     let snapshotPlacements: [SnapshotPlacementDescriptor] = placements.map { descriptor in
       let metadata = metadataBySymbolID[descriptor.symbolId]
-      let occurrenceIndex = occurrenceCountsByRenderSymbolID[descriptor.renderSymbolId, default: 0]
-      occurrenceCountsByRenderSymbolID[descriptor.renderSymbolId] = occurrenceIndex + 1
+      let count = occurrenceCountsByRenderSymbolID[descriptor.renderSymbolId, default: 0]
+      occurrenceCountsByRenderSymbolID[descriptor.renderSymbolId] = count + 1
+      let occurrenceIndex = descriptor.spotNumber ?? count
 
       var seedHasher = DeterministicHasher()
       seedHasher.combine(layerSeed)
@@ -1642,6 +1643,10 @@ enum TesseraFingerprintBuilder {
       hasher.combine(minFraction)
       hasher.combine(splitProb)
       hasher.combine(bSeed)
+    case let .star(star, shift):
+      hasher.combine(16)
+      hasher.combine(star.rawValue)
+      hasher.combine(shift)
     case let .custom(basisU, basisV):
       hasher.combine(8)
       hasher.combine(basisU.dx)
@@ -1717,6 +1722,8 @@ enum TesseraFingerprintBuilder {
       hasher.combine(5)
     case .randomWeightedPerCell:
       hasher.combine(6)
+    case .spots:
+      hasher.combine(8)
     case let .matrix(rows):
       hasher.combine(7)
       hasher.combineSequence(rows) { hasher, row in

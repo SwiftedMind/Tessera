@@ -59,6 +59,9 @@ struct SnapshotFit: Sendable {
   private(set) var lead: VectorGraphic.RGBA?
   /// How the tile is divided, kept only between refits because it takes a few megabytes.
   private var field: FitField?
+  /// Colors and reach chosen for the shapes at rest. Set while they move, or tiles would change all at once.
+  private var atRest: (inks: FitInks, growth: CGFloat, dots: FitField.Dots?)?
+  private var inks: FitInks?
 
   /// Whether tiles fill most of the space. A shape that disappears then hands its space over instead of fading there.
   var interlocks: Bool { fit.amount > 0.7 && fit.look != .connect }
@@ -120,6 +123,11 @@ extension TesseraSnapshot {
 }
 
 extension SnapshotFit {
+  /// Keeps the current colors and reach from now on, however shapes move.
+  mutating func holdStyle() {
+    atRest = inks.map { ($0, growth, dots) }
+  }
+
   init(fit: PatternFit, shapes: [SnapshotRenderSymbolKey: FitShape]) {
     self.fit = fit
     self.shapes = shapes
@@ -133,6 +141,7 @@ extension SnapshotFit {
       var tint: Color.Resolved?
       var shape: Int
       var set: Int
+      var neighborInTime: SnapshotPlacementDescriptor.NeighborInTime?
     }
     var sources: [Source] = []
     var placements: [FitField.Placement] = []
@@ -150,9 +159,11 @@ extension SnapshotFit {
           guard scaleX != 0, scaleY != 0 else { continue }
 
           let set = placement.occurrenceIndex / drawing.copiesPerSet
+          var neighbor = placement.neighborInTime
+          neighbor?.occurrenceIndex /= drawing.copiesPerSet
           sources.append(Source(
             layer: layer, entry: index, opacity: placement.opacity * opacity, tint: placement.tint,
-            shape: placement.sourceOrder, set: set,
+            shape: placement.sourceOrder, set: set, neighborInTime: neighbor,
           ))
           let key = SIMD2(placement.sourceOrder, set)
           if known[key] == nil {
@@ -185,9 +196,11 @@ extension SnapshotFit {
     field = keepsField ? current : nil
     guard let field = current else { return }
 
-    growth = field.growth(filling: fit.amount)
+    growth = atRest?.growth ?? field.growth(filling: fit.amount)
     linksHang = model.fitLayers.allSatisfy { $0.drawing.copiesPerSet == 1 }
-    if fit.look == .dots {
+    if let atRest {
+      dots = atRest.dots
+    } else if fit.look == .dots {
       // Dots start in the most open spots and close in on the shapes from there.
       let start = field.growth(filling: max(0, 0.55 - fit.amount))
       let end = field.growth(filling: 0.98 - 0.36 * fit.amount)
@@ -195,9 +208,18 @@ extension SnapshotFit {
     }
     let colors = zip(sources, placements).map { source, placement in placement.shape.colors.tinted(source.tint) }
     let areas = placements.map { Double($0.shape.area * abs($0.scaleX * $0.scaleY)) }
-    let inks = FitInks(fit: fit, shapes: colors, areas: areas)
+    let inks = atRest?.inks ?? FitInks(fit: fit, shapes: colors, areas: areas)
+    self.inks = inks
     lead = fit.look == .glass ? inks.lead : nil
-    let tileInks = zip(sources, colors).map { inks.ink(for: $1, shape: $0.shape, set: $0.set) }
+    let tileInks = zip(sources, colors).map { source, colors in
+      let ink = inks.ink(for: colors, shape: source.shape, set: source.set)
+      guard let neighbor = source.neighborInTime, let shape = shapes[.generated(neighbor.symbolId)] else { return ink }
+
+      let other = shape.colors.tinted(neighbor.tint)
+      return ink.mixed(
+        with: inks.ink(for: other, shape: neighbor.sourceOrder, set: neighbor.occurrenceIndex), neighbor.share,
+      )
+    }
     let pieces = pieces(in: field, inks: tileInks, size: size)
     for (index, source) in sources.enumerated() {
       tiles[source.layer, default: [:]][source.entry] = FitTile(

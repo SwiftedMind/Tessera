@@ -50,7 +50,8 @@ struct SnapshotPlacementDescriptor: Hashable {
   var clipRect: CGRect?
   var symmetryCopy: SymmetryCopy?
   var tint: Color.Resolved?
-  /// Zero-based occurrence index among placements sharing `renderSymbolId` in this layer.
+  /// Zero-based occurrence index among placements sharing `renderSymbolId` in this layer. A star layout uses the
+  /// number of the spot instead, which stays with it while the layout moves.
   var occurrenceIndex: Int = 0
   var isGridCell: Bool = false
   /// Deterministic per-placement seed derived from the layer seed and placement sequence.
@@ -67,6 +68,16 @@ struct SnapshotPlacementDescriptor: Hashable {
   var blendMode: TesseraBlendMode = .normal
   /// Normalized periodic animation phase (`0..<1`) when evaluated for a kinetic frame.
   var animationTime: Double = 0
+  /// The shape next to this one in time, whose tile color blends into this one's while the spot changes its shape.
+  var neighborInTime: NeighborInTime?
+
+  struct NeighborInTime: Hashable {
+    var symbolId: UUID
+    var sourceOrder: Int
+    var occurrenceIndex: Int
+    var tint: Color.Resolved?
+    var share: Double
+  }
 }
 
 /// One resolved composable pattern layer rendered alongside the base layer.

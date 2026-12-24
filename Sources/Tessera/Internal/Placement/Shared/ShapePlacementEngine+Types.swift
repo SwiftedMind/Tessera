@@ -104,6 +104,8 @@ extension ShapePlacementEngine {
     var clipRect: CGRect?
     /// The set of symmetric copies this placement belongs to.
     var symmetryCopy: SymmetryCopy?
+    /// Stands in for the count of placements before this one, where that changes while the layout moves.
+    var spotNumber: Int?
     /// The collision shape used for overlap testing.
     var collisionShape: CollisionShape
 
