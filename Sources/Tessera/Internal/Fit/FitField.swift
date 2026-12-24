@@ -101,6 +101,20 @@ struct FitField: Sendable {
     territories = Self.territories(of: owners, columns: columns, rows: rows, count: placements.count)
   }
 
+  /// The placement whose tile a point of the canvas lies in.
+  func owner(at point: CGPoint) -> Int? {
+    var column = Int(((point.x - origin.x) / step.width).rounded())
+    var row = Int(((point.y - origin.y) / step.height).rounded())
+    if wraps {
+      column = (column % columns + columns) % columns
+      row = (row % rows + rows) % rows
+    }
+    guard (0..<columns).contains(column), (0..<rows).contains(row) else { return nil }
+
+    let owner = owners[row * columns + column]
+    return owner == .none ? nil : owner.placement
+  }
+
   /// The closest shape everywhere, by ruling out most of them for whole blocks and then for small cells in them.
   /// Returns how much closer it is than the next one.
   private mutating func measure(size: CGSize, opening: Opening?, in area: FitArea?) -> [Float] {

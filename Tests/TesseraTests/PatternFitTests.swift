@@ -38,6 +38,52 @@ struct PatternFitTests {
     }
   }
 
+  /// Artwork that can't be recorded is measured from a picture, often with the soft end of a shadow in it.
+  @MainActor
+  @Test(arguments: [36, 48, 57] as [CGFloat])
+  func `Pictures measure the ink where it is drawn`(side: CGFloat) throws {
+    let artwork = Circle().frame(width: side, height: side)
+      .background { Circle().fill(.black.opacity(0.2)).blur(radius: 1).offset(x: side * 0.1) }
+    let picture = try #require(ArtworkRecorder.picture(of: artwork, longestSide: FitShape.resolution * 1.3))
+    let shape = try #require(FitShape(picture.image, size: picture.size))
+    let placement = FitField.Placement(shape: shape, center: .zero, rotation: 0, scaleX: 1, scaleY: 1)
+
+    for angle in stride(from: 0, to: 2 * Double.pi, by: 0.3) {
+      for reach in [side * 0.5, side * 0.7] {
+        let gap = placement.gap(at: CGPoint(x: cos(angle) * reach, y: sin(angle) * reach))
+        #expect(abs(gap - (reach - side / 2)) < 0.55)
+      }
+    }
+  }
+
+  /// Breathing never leaves a gap between a shape and its links, in a video frame or in a file that only moves shapes.
+  @MainActor
+  @Test func `Links hold on to shapes that breathe`() async throws {
+    let snapshot = try await Self.snapshot(fit: .init(look: .connect, amount: 1, gap: 3, link: .melt))
+    let still = snapshot.renderModel.baseDrawing.placements
+
+    for time in [0.0, 0.3, 0.7] {
+      let frame = snapshot.at(time: time, motion: .breathe(amplitude: 0.3)), model = frame.renderModel
+      let fit = try #require(model.fit)
+      for (tile, entry, _) in fit.placedTiles(in: model, size: snapshot.size) {
+        guard case let .generated(placement, _) = entry else { continue }
+
+        // Right outside the edge of the dot, wherever it is in its breath.
+        let rim = stride(from: 0, to: 2 * Double.pi, by: 0.05).map { angle in
+          CGPoint(x: cos(angle) * 10.3 * placement.scale, y: sin(angle) * 10.3 * placement.scale)
+        }
+        #expect(tile.pieces.allSatisfy { piece in rim.contains { piece.path.contains($0) } })
+      }
+    }
+    let svg = try #require(TesseraKineticExporter.exportAnimatedSVG(
+      snapshot: snapshot,
+      motion: .breathe(amplitude: 0.3),
+    ))
+    // From the still size, 1.15 times 0.87, up to 1.3.
+    #expect(svg.contains("scale(0.87)") || svg.contains("scale(.87)"))
+    #expect(still.map(\.scale) == snapshot.renderModel.baseDrawing.placements.map(\.scale))
+  }
+
   @Test(arguments: PatternFit.Look.allCases)
   func `Mirrored copies share their color`(look: PatternFit.Look) async throws {
     let snapshot = try await Self.snapshot(
@@ -158,7 +204,7 @@ struct PatternFitTests {
       size: size, wraps: true, margin: 3,
     ))
     let paths = FitLinks(field, amount: 0)
-      .paths(.init(link: .thread, amount: 0, width: 4, bend: 0, hangs: false))
+      .paths(.init(link: .thread, amount: 0, width: 4, bend: 0, softness: 0.5, hangs: false))
     let left = try #require(paths[0]), right = try #require(paths[1])
     // 50 points of open space on that side, half of it for each dot.
     for step in 1...24 {
@@ -168,7 +214,9 @@ struct PatternFitTests {
     #expect(!left.contains(CGPoint(x: -20, y: 2.5)))
     #expect(!left.contains(CGPoint(x: -37, y: 0)))
     // More links join the far sides too.
-    let all = FitLinks(field, amount: 1).paths(.init(link: .thread, amount: 1, width: 4, bend: 0, hangs: false))
+    let all = FitLinks(field, amount: 1).paths(.init(
+      link: .thread, amount: 1, width: 4, bend: 0, softness: 0.5, hangs: false,
+    ))
     #expect(all[0]?.contains(CGPoint(x: 30, y: 0)) == true)
   }
 
@@ -182,7 +230,9 @@ struct PatternFitTests {
         },
         size: CGSize(width: 200, height: 100), wraps: false, margin: 3,
       ))
-      return FitLinks(field, amount: 1).paths(.init(link: link, amount: 1, width: 12, bend: 0, hangs: false))
+      return FitLinks(field, amount: 1).paths(.init(
+        link: link, amount: 1, width: 12, bend: 0, softness: 0.5, hangs: false,
+      ))
     }
     let left = try #require(paths([40, 100])[1]), right = try #require(paths([100, 160])[0])
     let both = try #require(paths([40, 100, 160])[1])
@@ -192,6 +242,76 @@ struct PatternFitTests {
         #expect(both.contains(point) == (left.contains(point) || right.contains(point)))
       }
     }
+  }
+
+  /// However each star in a row is turned, the links between them stay on one line.
+  @Test(arguments: [0, 0.1, 0.2, 0.3] as [Double])
+  func `Links between turned stars in a row line up`(turn: Double) throws {
+    let shape = try #require(FitShape(Self.star(points: 9, radius: 14, notch: 7)))
+    let field = try #require(FitField(
+      placements: [50.0, 110].enumerated().map { index, x in
+        .init(shape: shape, center: CGPoint(x: x, y: 50), rotation: turn * Double(index + 1), scaleX: 1, scaleY: 1)
+      },
+      size: CGSize(width: 160, height: 100), wraps: false, margin: 3,
+    ))
+    let halves = FitLinks(field, amount: 0).halves(.init(
+      link: .thread, amount: 0, width: 3, bend: 0.4, softness: 0.5, hangs: false,
+    ))
+    #expect(halves.count == 2)
+    for half in halves {
+      #expect(abs(half.middle.y) < 0.6)
+      #expect(abs(half.end.y) < 0.6)
+    }
+  }
+
+  /// A joint is round and free of steps, so it narrows steadily from the shape to the middle.
+  @Test(arguments: [0, 0.25, 0.5, 0.75, 1] as [Double])
+  func `Melting links narrow steadily and widen with softness`(softness: Double) throws {
+    let shape = try #require(FitShape(Self.dot(radius: 20)))
+    let field = try #require(FitField(
+      placements: [50.0, 130]
+        .map { .init(shape: shape, center: CGPoint(x: $0, y: 50), rotation: 0, scaleX: 1, scaleY: 1) },
+      size: CGSize(width: 180, height: 100), wraps: false, margin: 3,
+    ))
+    func widths(_ softness: Double) throws -> [Int] {
+      let path = try #require(FitLinks(field, amount: 1).paths(.init(
+        link: .melt, amount: 1, width: 5, bend: 0, softness: softness, hangs: false,
+      ))[0])
+      return (20..<40).map { x in
+        (0..<400).count { path.contains(CGPoint(x: Double(x) + 0.5, y: Double($0) * 0.1 - 19.95)) }
+      }
+    }
+    let sharp = try widths(0), widths = try widths(softness)
+    #expect(widths.allSatisfy { $0 > 10 })
+    for (wide, narrow) in zip(widths, widths.dropFirst()) { #expect(wide >= narrow - 1) }
+    if softness > 0 { #expect(widths[2] > sharp[2]) }
+  }
+
+  @Test
+  func `Links blend the colors of both shapes, and ink plates keep them apart`() async throws {
+    let inks = [VectorGraphic.RGBA(red: 0.9, green: 0.3, blue: 0.1), .init(red: 0.1, green: 0.4, blue: 0.9)]
+    var pattern = Pattern(
+      symbols: inks.map { ink in
+        .vector(collider: .shape(.circle(center: .zero, radius: 10)), graphic: Self.dot(radius: 10, ink: ink))
+      },
+      placement: .organic(minimumSpacing: 12, density: 1, scale: 1...1),
+    )
+    pattern.fit = .init(look: .connect, gap: 4, ink: .shapes, link: .melt)
+    let snapshot = try await TesseraRenderer(pattern).makeSnapshot(
+      mode: .tile(size: CGSize(width: 240, height: 240)), seed: .fixed(5),
+    )
+    let pieces = try #require(snapshot.renderModel.fit?.tiles[.base]).values.flatMap(\.pieces)
+    var middles: [VectorGraphic.RGBA] = []
+    for piece in pieces {
+      guard case let .linearGradient(stops, _, _) = piece.blend else { continue }
+
+      middles.append(stops[0].color)
+      #expect(stops.last?.color.difference(to: piece.color) ?? 1 < 0.01)
+    }
+    #expect(middles.count > 3)
+    // Both halves of a link meet in the same color.
+    #expect(middles.allSatisfy { $0.difference(to: middles[0]) < 0.01 })
+    #expect(await MainActor.run { VectorScene(snapshot, colorScheme: .light, isBlended: false)?.inks.count } == 2)
   }
 
   @Test
@@ -312,10 +432,36 @@ struct PatternFitTests {
     )
   }
 
-  private static func dot(radius: CGFloat) -> VectorGraphic {
+  private static func star(points: Int, radius: CGFloat, notch: CGFloat) -> VectorGraphic {
+    let path = CGMutablePath()
+    path.addLines(between: (0..<points * 2).map { index in
+      let angle = Double(index) * .pi / Double(points), reach = index.isMultiple(of: 2) ? radius : notch
+      return CGPoint(x: cos(angle) * reach, y: sin(angle) * reach)
+    })
+    path.closeSubpath()
+    return VectorGraphic(size: CGSize(width: radius * 2, height: radius * 2), elements: [
+      .shape(path: .init(cgPath: path), fill: .solid(.init(red: 0, green: 0, blue: 0))),
+    ])
+  }
+
+  private static func dot(
+    radius: CGFloat, ink: VectorGraphic.RGBA = .init(red: 0, green: 0, blue: 0),
+  ) -> VectorGraphic {
     let area = CGRect(x: -radius, y: -radius, width: radius * 2, height: radius * 2)
     return VectorGraphic(size: area.size, elements: [
-      .shape(path: .ellipse(in: area), fill: .solid(.init(red: 0, green: 0, blue: 0))),
+      .shape(path: .ellipse(in: area), fill: .solid(ink)),
     ])
+  }
+}
+
+private extension FitLinks {
+  /// Each shape's halves together.
+  func paths(_ style: Style) -> [CGPath?] {
+    let halves = halves(style)
+    return (0...(halves.map(\.shape).max() ?? 0)).map { shape in
+      let path = CGMutablePath()
+      for half in halves where half.shape == shape { path.addPath(half.path) }
+      return path.isEmpty ? nil : path
+    }
   }
 }

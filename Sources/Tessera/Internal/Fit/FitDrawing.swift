@@ -6,7 +6,7 @@ extension FitTile {
   /// Draws around the shape's center at the context's origin.
   func draw(in context: inout GraphicsContext) {
     context.opacity *= opacity
-    for piece in pieces { context.fill(piece.path, with: .color(piece.color.swiftUIColor)) }
+    for piece in pieces { context.fill(piece.path, with: VectorGraphic.shading(for: piece.fill)) }
   }
 }
 
@@ -43,6 +43,7 @@ extension SnapshotFit {
     in model: SnapshotRenderModel,
     size: CGSize,
     covering area: CGRect,
+    isBlended: Bool,
     motif: (VectorGraphic) -> Int,
   ) -> [VectorScene.Copy] {
     placedTiles(in: model, size: size, covering: area).map { tile, _, center in
@@ -52,7 +53,7 @@ extension SnapshotFit {
           width: 2 * max(abs(bounds.minX), abs(bounds.maxX)), height: 2 * max(abs(bounds.minY), abs(bounds.maxY)),
         ),
         elements: tile.pieces.map { piece in
-          .shape(path: .init(cgPath: piece.path.cgPath), fill: .solid(piece.color))
+          .shape(path: .init(cgPath: piece.path.cgPath), fill: isBlended ? piece.fill : .solid(piece.color))
         },
       )
       return VectorScene.Copy(

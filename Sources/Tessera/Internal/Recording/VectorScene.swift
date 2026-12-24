@@ -102,9 +102,11 @@ extension VectorScene {
   /// soft alpha mask, so callers can fall back to a rendered image instead of leaving part of the design out.
   ///
   /// Pass `motion` to also keep copies that only swing into the tile while they move. Pass `area` to lay out every
-  /// repeat that shows there. Each copy stays whole, so nothing is cut where repeats meet.
+  /// repeat that shows there. Each copy stays whole, so nothing is cut where repeats meet. Without `isBlended`, links
+  /// between two colors change from one to the other in the middle, because a printing ink is a single color.
   init?(
     _ snapshot: TesseraSnapshot, colorScheme: ColorScheme, motion: PatternMotion = .still, area: CGRect? = nil,
+    isBlended: Bool = true,
   ) {
     let model = snapshot.renderModel
     guard snapshot.size.width > 0, snapshot.size.height > 0,
@@ -156,7 +158,9 @@ extension VectorScene {
 
     let regionClips = region.map { [$0] } ?? []
     if let fit = model.fit {
-      let copies = fit.copies(in: model, size: snapshot.size, covering: area) { recorder.motif(for: $0, tint: nil) }
+      let copies = fit.copies(in: model, size: snapshot.size, covering: area, isBlended: isBlended) {
+        recorder.motif(for: $0, tint: nil)
+      }
       if !copies.isEmpty { layers.append(Layer(id: "fit", copies: copies, clips: regionClips)) }
     }
     guard add(

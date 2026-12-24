@@ -146,6 +146,11 @@ extension VectorGraphic.RGBA {
     )
   }
 
+  /// The color halfway in between as people see it, which stays clearer than the average of both.
+  func blended(with other: Self, _ share: Double) -> Self {
+    Self(oklab: oklab + (other.oklab - oklab) * share).clamped
+  }
+
   /// A thin coat of another color on this one. It stays as rich as real ink would, where plain mixing turns yellow on
   /// a dark ground into mud.
   func washed(with ink: Self, _ share: Double) -> Self {

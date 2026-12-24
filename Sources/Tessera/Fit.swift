@@ -75,6 +75,8 @@ public struct PatternFit: Hashable, Sendable {
   public var link: Link
   /// How far links curve, from 0 (straight) to 1.
   public var bend: Double
+  /// How gently `Link.melt` flows into the shapes, from 0 (a small round corner) to 1.
+  public var softness: Double
   /// The color behind the pattern, which tiles have to stand out from. Defaults to white.
   public var ground: VectorGraphic.RGBA
 
@@ -87,6 +89,7 @@ public struct PatternFit: Hashable, Sendable {
     ink: Ink = .automatic,
     link: Link = .thread,
     bend: Double = 0.4,
+    softness: Double = 0.5,
   ) {
     self.look = look
     self.amount = amount.isFinite ? max(0, min(1, amount)) : 1
@@ -96,5 +99,6 @@ public struct PatternFit: Hashable, Sendable {
     self.ink = ink
     self.link = link
     self.bend = bend.isFinite ? max(0, min(1, bend)) : 0
+    self.softness = softness.isFinite ? max(0, min(1, softness)) : 0.5
   }
 }

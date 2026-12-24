@@ -145,14 +145,9 @@ public extension TesseraSnapshot {
         }
       }
 
-      for i in updated.placements.indices {
-        updated.placements[i].animationTime = t
-        applyOne(motion, to: &updated.placements[i], index: i)
-      }
-      for i in updated.entries.indices {
-        if case let .generated(_, seq) = updated.entries[i], updated.placements.indices.contains(seq) {
-          updated.entries[i] = .generated(updated.placements[seq], placementSequence: seq)
-        }
+      updated.updatePlacements { index, placement in
+        placement.animationTime = t
+        applyOne(motion, to: &placement, index: index)
       }
       return updated
     }
@@ -162,7 +157,49 @@ public extension TesseraSnapshot {
       copy.renderModel.additionalLayers[index]
         .drawing = applyMotion(to: copy.renderModel.additionalLayers[index].drawing)
     }
+    // Links hold on to shapes that move. Tiles stay still around them.
+    if motion.movesInPlace, renderModel.fit?.fit.look == .connect { copy.updateFit() }
     return copy
+  }
+}
+
+private extension SnapshotLayerDrawing {
+  mutating func updatePlacements(_ update: (_ index: Int, _ placement: inout SnapshotPlacementDescriptor) -> Void) {
+    for index in placements.indices { update(index, &placements[index]) }
+    for index in entries.indices {
+      if case let .generated(_, sequence) = entries[index], placements.indices.contains(sequence) {
+        entries[index] = .generated(placements[sequence], placementSequence: sequence)
+      }
+    }
+  }
+}
+
+private extension TesseraSnapshot {
+  /// Files that only move shapes can't draw links again, and a shape that shrinks would let go of its own. So shapes
+  /// breathe between their still size and the largest one there.
+  func holdingLinks(during motion: PatternMotion) -> (snapshot: TesseraSnapshot, motion: PatternMotion) {
+    guard renderModel.fit?.fit.look == .connect else { return (self, motion) }
+
+    var growth: CGFloat = 1
+    func held(_ motion: PatternMotion) -> PatternMotion {
+      switch motion {
+      case let .breathe(amplitude, fx, fy):
+        let middle = 1 + abs(amplitude) / 2
+        growth *= middle
+        return .breathe(amplitude: amplitude / 2 / middle, waveFrequencyX: fx, waveFrequencyY: fy)
+      case let .composite(motions): return .composite(motions.map(held))
+      case .still, .sway, .drift, .bloomWave, .colorTide, .kaleidoscopeTurn, .unfoldMotifByMotif: return motion
+      }
+    }
+    let motion = held(motion)
+    guard growth != 1 else { return (self, motion) }
+
+    var copy = self
+    copy.renderModel.baseDrawing.updatePlacements { $1.scale *= growth }
+    for index in copy.renderModel.additionalLayers.indices {
+      copy.renderModel.additionalLayers[index].drawing.updatePlacements { $1.scale *= growth }
+    }
+    return (copy, motion)
   }
 }
 
@@ -400,6 +437,7 @@ public enum TesseraKineticExporter {
     backgroundColor: VectorGraphic.RGBA? = nil,
     colorScheme: ColorScheme = .light,
   ) -> String? {
+    let (snapshot, motion) = snapshot.holdingLinks(during: motion)
     guard let scene = VectorScene(snapshot, colorScheme: colorScheme, motion: motion) else { return nil }
 
     var writer = SVGWriter(scene: scene, options: .init(backgroundColor: backgroundColor))
@@ -421,6 +459,7 @@ public enum TesseraKineticExporter {
     backgroundColor: VectorGraphic.RGBA? = nil,
     colorScheme: ColorScheme = .light,
   ) throws -> Data {
+    let (snapshot, motion) = snapshot.holdingLinks(during: motion)
     guard let scene = VectorScene(snapshot, colorScheme: colorScheme, motion: motion)
     else { throw RenderError.unsupportedVectorArtwork }
 

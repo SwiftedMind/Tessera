@@ -134,7 +134,8 @@ public enum TesseraVectorExporter {
     ).translatedBy(x: -tile.minX, y: -tile.minY)
     let visible = options.pageSize == nil && options.tile == nil
       ? nil : CGRect(origin: .zero, size: artSize).applying(toPattern)
-    guard let scene = VectorScene(snapshot, colorScheme: colorScheme, area: visible), !scene.hasPictures else {
+    guard let scene = VectorScene(snapshot, colorScheme: colorScheme, area: visible, isBlended: false),
+          !scene.hasPictures else {
       throw RenderError.unsupportedVectorArtwork
     }
 

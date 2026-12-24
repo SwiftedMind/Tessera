@@ -246,15 +246,15 @@ final class FitRegrowth: Sendable {
       placements: placements, size: composition.size, wraps: false, margin: gap / 2, samples: samples,
       opening: opening, in: fit.fit.look == .connect ? nil : area,
     )
-    let outlines = field.map {
-      fit.outlines(in: $0, of: isChosen, size: composition.snapshot.size, scale: scale, origin: composition.origin)
+    let pieces = field.map {
+      fit.pieces(
+        in: $0, inks: indices.map { copies[$0].tile.ink }, of: isChosen, size: composition.snapshot.size, scale: scale,
+        origin: composition.origin,
+      )
     }
     for (place, index) in indices.enumerated() where isChosen[place] {
       let tile = copies[index].tile
-      tiles[index] = FitTile(
-        pane: outlines?.panes[place].map { Path($0) }, lead: outlines?.leads?[place].map { Path($0) }, ink: tile.ink,
-        leadInk: fit.lead, opacity: tile.opacity,
-      )
+      tiles[index] = FitTile(pieces: pieces?[place] ?? [], ink: tile.ink, opacity: tile.opacity)
     }
     let result = tiles
     latest.withLockUnchecked { $0 = (key, result) }

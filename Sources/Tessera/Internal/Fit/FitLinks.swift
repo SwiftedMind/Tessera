@@ -1,6 +1,7 @@
 // By Dennis Müller
 
 import CoreGraphics
+import Dispatch
 
 /// Links between neighboring shapes, each drawn from the spot where two shapes come closest.
 ///
@@ -14,6 +15,8 @@ struct FitLinks {
     var width: CGFloat
     /// How far links curve towards the more open side.
     var bend: Double
+    /// How gently `Link.melt` flows into a shape.
+    var softness: Double
     /// Lets links hang where neither side is more open. Reflected patterns stay straight there instead.
     var hangs: Bool
   }
@@ -235,10 +238,16 @@ struct FitLinks {
 
   // MARK: Drawing
 
-  /// Each shape's half of its links, measured from its center.
-  func paths(_ style: Style) -> [CGPath?] {
-    let paths = field.placements.map { _ in CGMutablePath() }
-    var curves = links.compactMap { link -> (link: Link, curve: Curve)? in
+  /// The part of a link that belongs to one of its shapes, measured from that shape's center.
+  struct Half {
+    var shape: Int, neighbor: Int
+    var path: CGPath
+    /// Where it meets the neighbor's half, and where it meets the shape.
+    var middle: CGPoint, end: CGPoint
+  }
+
+  func halves(_ style: Style) -> [Half] {
+    var curves = links.concurrentMap { link -> (link: Link, curve: Curve)? in
       let first = field.placements[link.first], second = field.placements[link.second]
       func far(_ point: CGPoint) -> CGPoint? {
         second.closestInk(to: CGPoint(x: point.x - link.offset.width, y: point.y - link.offset.height))
@@ -258,33 +267,64 @@ struct FitLinks {
       func between(_ first: CGPoint, _ second: CGPoint) -> CGPoint {
         CGPoint(x: second.x + (first.x - second.x) * share, y: second.y + (first.y - second.y) * share)
       }
-      guard let start = first.closestInk(to: between(near, before)), let end = far(between(beyond, opposite)) else {
+      guard var start = first.closestInk(to: between(near, before)), var end = far(between(beyond, opposite)) else {
         return nil
       }
 
+      align(&start, &end, of: link)
       let curve = Curve(from: start, to: end, link: link, style: style)
       // Shapes that almost touch need no link.
       var link = link
       link.strength *= min(1, max(0, curve.length / style.width - 0.35) / 0.3)
       return link.strength > 0 ? (link, curve) : nil
-    }
+    }.compactMap(\.self)
     untangle(&curves, width: style.width)
     settle(&curves, link: \.link, length: \.curve.length)
     for index in curves.indices { curves[index].link.strength *= curves[index].link.share }
-    for (link, curve) in curves where link.strength > 0.3 {
-      let first = field.placements[link.first], second = field.placements[link.second]
+    return curves.filter { $0.link.strength > 0.3 }.concurrentMap { link, curve in
       let width = min(style.width * link.strength, link.room * 0.85 / style.link.breadth)
-      Self.draw(
-        curve, width: width, link: style.link, isFirst: true, shape: first, around: first.center,
-        into: paths[link.first],
-      )
-      Self.draw(
-        curve, width: width, link: style.link, isFirst: false, shape: second,
-        around: CGPoint(x: second.center.x + link.offset.width, y: second.center.y + link.offset.height),
-        into: paths[link.second],
-      )
+      return [true, false].map { isFirst in
+        let index = isFirst ? link.first : link.second, offset = isFirst ? .zero : link.offset
+        let shape = field.placements[index], path = CGMutablePath()
+        let center = CGPoint(x: shape.center.x + offset.width, y: shape.center.y + offset.height)
+        Self.draw(
+          curve, width: width, softness: style.softness, link: style.link, isFirst: isFirst, shape: shape,
+          around: center, into: path,
+        )
+        func local(_ point: CGPoint) -> CGPoint { CGPoint(x: point.x - center.x, y: point.y - center.y) }
+        return Half(
+          shape: index, neighbor: isFirst ? link.second : link.first, path: path, middle: local(curve.point(0)),
+          end: local(curve.point(isFirst ? -1 : 1)),
+        )
+      }
+    }.flatMap(\.self)
+  }
+
+  /// Moves both ends onto the line between the shapes' centers when that way is about as short.
+  ///
+  /// The closest spot of a star is one of its points, a different one on each copy. Along the centers, links in a row
+  /// line up however the shapes in it are turned.
+  private func align(_ start: inout CGPoint, _ end: inout CGPoint, of link: Link) {
+    let first = field.placements[link.first], second = field.placements[link.second]
+    let center = CGPoint(x: second.center.x + link.offset.width, y: second.center.y + link.offset.height)
+    guard let near = first.ink(from: center, to: first.center, offset: .zero),
+          let far = second.ink(from: first.center, to: center, offset: link.offset) else { return }
+
+    let toFar = CGVector(dx: far.x - near.x, dy: far.y - near.y)
+    // Shapes that reach around each other meet the line in the wrong order.
+    guard toFar.dx * (center.x - first.center.x) + toFar.dy * (center.y - first.center.y) > 0 else { return }
+
+    let length = hypot(toFar.dx, toFar.dy), shortest = max(hypot(end.x - start.x, end.y - start.y), 1)
+    // Next to a third shape, the closest way stays clear of it.
+    let steps = 8
+    let foreign = (0...steps).count { step in
+      let share = CGFloat(step) / CGFloat(steps)
+      let owner = field.owner(at: CGPoint(x: near.x + toFar.dx * share, y: near.y + toFar.dy * share))
+      return owner.map { $0 != link.first && $0 != link.second } ?? false
     }
-    return paths.map { $0.isEmpty ? nil : $0 }
+    let pull = min(1, max(0, (2.4 - length / shortest) / 0.5)) * (1 - min(1, CGFloat(foreign) / 2))
+    start = CGPoint(x: start.x + (near.x - start.x) * pull, y: start.y + (near.y - start.y) * pull)
+    end = CGPoint(x: end.x + (far.x - end.x) * pull, y: end.y + (far.y - end.y) * pull)
   }
 
   /// Gives way to a shorter link where two cross or run side by side. Equally long ones, like mirrored pairs, both
@@ -351,8 +391,10 @@ struct FitLinks {
       length = max(hypot(along.dx, along.dy), 0.001)
       let normal = CGVector(dx: -along.dy / length, dy: along.dx / length)
       // Positive where the border reaches farther on that side.
-      let open = (link.center.x - link.middle.x) * normal.dx + (link.center.y - link.middle.y) * normal.dy
-      var lean = open / (abs(open) + length * 0.35)
+      let open = (link.center.x - middle.x) * normal.dx + (link.center.y - middle.y) * normal.dy
+      // Hardly more open on one side is as good as even, so links in a grid run straight.
+      let clear = open * abs(open) / (abs(open) + length * 0.25)
+      var lean = clear / (abs(clear) + length * 0.25)
       if style.hangs { lean += normal.dy * (1 - abs(lean)) }
       let sagitta = lean * CGFloat(style.bend) * length * 0.62
       side = CGVector(dx: normal.dx * sagitta, dy: normal.dy * sagitta)
@@ -389,17 +431,29 @@ struct FitLinks {
   }
 
   private static func draw(
-    _ curve: Curve, width: CGFloat, link: PatternFit.Link, isFirst: Bool, shape: FitField.Placement,
-    around center: CGPoint, into path: CGMutablePath,
+    _ curve: Curve, width: CGFloat, softness: Double, link: PatternFit.Link, isFirst: Bool,
+    shape: FitField.Placement, around center: CGPoint, into path: CGMutablePath,
   ) {
     let sign: CGFloat = isFirst ? -1 : 1
     let length = curve.length, half = width / 2
     // A hair past the middle, so two halves of the same color leave no seam.
     let past = -min(0.3, length * 0.1) / length
 
+    let end = CGPoint(x: curve.point(sign).x - center.x, y: curve.point(sign).y - center.y)
+    let depth = hypot(end.x, end.y)
+
+    // Positions past 1 lie below the shape, on the way to its center. A curved link would miss the inside of a point.
     func place(_ position: CGFloat, _ offset: CGFloat) -> CGPoint {
-      let point = curve.point(position * sign, offset: offset)
-      return CGPoint(x: point.x - center.x, y: point.y - center.y)
+      guard position > 1, depth > 0.5 else {
+        let point = curve.point(position * sign, offset: offset)
+        return CGPoint(x: point.x - center.x, y: point.y - center.y)
+      }
+
+      let inward = CGVector(dx: -end.x / depth, dy: -end.y / depth), walked = (position - 1) * length
+      return CGPoint(
+        x: end.x + inward.dx * walked - inward.dy * sign * offset,
+        y: end.y + inward.dy * walked + inward.dx * sign * offset,
+      )
     }
     // A strip between two distances from the middle, `width` and `offset` depending on where along it.
     func strip(
@@ -423,6 +477,27 @@ struct FitLinks {
       let turned = CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: point.x, ty: point.y)
       path.addEllipse(in: CGRect(x: -radius, y: -radius, width: radius * 2, height: radius * 2), transform: turned)
     }
+    // An even line that runs on into a narrow point until the shape is as wide as the line itself.
+    func line(_ half: CGFloat) {
+      var stop: CGFloat = 1, reached = stop
+      while reached < 1 + half * 6 / length {
+        let open = max(shape.gap(at: place(reached, half)), shape.gap(at: place(reached, -half)))
+        // The edge of a round shape is only a little farther away there, and the round end covers that.
+        if open <= half * 0.3 {
+          stop = reached
+          break
+        }
+        reached += max(open, half * 0.2) / length
+        // Past the tip of a horn there is nothing to run into.
+        guard shape.gap(at: place(reached, 0)) <= 0 else { break }
+
+        stop = reached
+      }
+      strip(past, stop) { _ in half }
+      // Rounds the bend where a curved link turns towards the center.
+      if stop > 1 { dot(1, half) }
+      dot(stop, half)
+    }
     // This half's share of marks spread evenly from one shape to the other. A mark in the very middle is in both.
     func marks(every spacing: CGFloat) -> (middles: [CGFloat], spacing: CGFloat) {
       let count = max(1, Int((length * 2 / spacing).rounded()))
@@ -431,20 +506,17 @@ struct FitLinks {
 
     switch link {
     case .thread:
-      strip(past, 1) { _ in half }
-      dot(1, half)
+      line(half)
     case .melt:
-      // Wide feet that never reach each other's.
-      var foot = min(width * 2.6, length * 0.7), depth: CGFloat = 0
-      for _ in 0..<8 {
-        // A foot wider than a small shape would stick out as wings.
-        depth = [-1.0, 1].reduce(0) { max($0, shape.gap(at: place(1, (half * 0.8 + foot) * $1))) }
-        guard depth > (half + foot) * 0.35 else { break }
-
-        foot *= 0.75
+      // The softer it flows, the thinner the middle that is left.
+      let softness = CGFloat(softness), waist: CGFloat = half * (0.95 - 0.35 * softness)
+      line(waist)
+      // A large corner would swallow the points of a star.
+      let widest = min(width * (1 + 9 * softness * softness), length * (0.25 + softness))
+      let radius = widest * (0.35 + 0.65 * shape.shape.calm)
+      for side in [CGFloat(-1), 1] {
+        shape.addFillet(radius: radius, beside: waist, length: length, to: path) { place($0, $1 * side) }
       }
-      let end = 1 + min(depth, (half + foot) * 0.5) / length
-      strip(past, end, steps: 18) { half * 0.8 + foot * pow(max(0, $0 / end), 3.2) }
     case .petal:
       let belly = min(width * 2.2, length * 0.42)
       strip(past, 1, steps: 14) { belly * max(0, 1 - $0 * $0) }
@@ -462,13 +534,23 @@ struct FitLinks {
       for middle in marks.middles { dot(middle, min(width * 0.95, marks.spacing * length * 0.36)) }
     case .twin:
       let spread = min(width * 1.15, length * 0.5), line = min(half * 0.72, spread * 0.6)
-      for side in [-1.0, 1] {
-        // Next to the closest spot, a round shape is a little farther away.
+      // Next to the closest spot, a round shape is a little farther away.
+      let ends = [CGFloat(-1), 1].map { side in
         var end: CGFloat = 1
         for _ in 0..<4 { end += max(0, shape.gap(at: place(end, spread * side))) / length }
-        end = min(end, 1 + spread / length)
-        strip(past, end, offset: { _ in spread * side }) { _ in line }
-        dot(end, line, offset: spread * side)
+        return end
+      }
+      // Both lines run past a narrow point, so they come together on it instead.
+      let excess = (ends.max() ?? 1) - 1 - spread / length
+      let closing = min(1, max(0, excess * length / spread))
+      for (side, end) in zip([CGFloat(-1), 1], ends) {
+        let end = min(end, 1 + spread / length * (1 - closing))
+        func offset(_ position: CGFloat) -> CGFloat {
+          let share = min(1, max(0, (position - 0.35) / (end - 0.35)))
+          return spread * side * (1 - closing * share * share * (3 - 2 * share))
+        }
+        strip(past, end, steps: 16, offset: offset) { _ in line }
+        dot(end, line, offset: offset(end))
       }
     case .braid:
       // Whole crossings on each side of the middle, where the strands are farthest apart.
@@ -481,14 +563,31 @@ struct FitLinks {
       }
       dot(1, half * 0.8)
     case .stitch:
-      strip(past, 1) { _ in half * 0.62 }
-      dot(1, half * 0.62)
+      line(half * 0.62)
       let rung = min(width * 1.7, length * 0.4)
       for middle in marks(every: width * 2.6).middles {
         let reach = half * 0.62 / length
         strip(middle - reach, middle + reach, steps: 1) { _ in rung }
       }
     }
+  }
+}
+
+private extension Array {
+  /// Busy patterns have thousands of links, and none needs to know another while its shape's edge is followed.
+  func concurrentMap<Result>(_ transform: (Element) -> Result) -> [Result] {
+    let batches = Swift.min(24, (count + 15) / 16)
+    guard batches > 1 else { return map(transform) }
+
+    var parts = [[Result]](repeating: [], count: batches)
+    parts.withUnsafeMutableBufferPointer { parts in
+      nonisolated(unsafe) let parts = parts, elements = self, transform = transform
+      DispatchQueue.concurrentPerform(iterations: batches) { batch in
+        let range = elements.count * batch / batches..<elements.count * (batch + 1) / batches
+        parts[batch] = elements[range].map(transform)
+      }
+    }
+    return parts.flatMap(\.self)
   }
 }
 
@@ -504,45 +603,5 @@ private extension PatternFit.Link {
     case .petal: 2.2
     case .melt: 3
     }
-  }
-}
-
-extension FitField.Placement {
-  /// Points to the shape's ink from an offset to its center, negative inside.
-  func gap(at offset: CGPoint) -> CGFloat {
-    let cosine = cos(rotation), sine = sin(rotation)
-    let distance = CGFloat(shape.samples.reader.distance(
-      Float((cosine * offset.x + sine * offset.y) / scaleX), Float((cosine * offset.y - sine * offset.x) / scaleY),
-    )) * (abs(scaleX) * abs(scaleY)).squareRoot()
-    guard let clip else { return distance }
-
-    let point = CGPoint(x: center.x + offset.x, y: center.y + offset.y)
-    return max(
-      distance,
-      max(max(clip.minX - point.x, point.x - clip.maxX), max(clip.minY - point.y, point.y - clip.maxY)),
-    )
-  }
-
-  /// The spot of the shape's edge that is closest to a point in the tile.
-  func closestInk(to point: CGPoint) -> CGPoint? {
-    func distance(_ point: CGPoint) -> CGFloat { gap(at: CGPoint(x: point.x - center.x, y: point.y - center.y)) }
-    var point = point
-    for _ in 0..<12 {
-      let gap = distance(point)
-      guard gap.isFinite else { return nil }
-      guard gap > 0.05 else { break }
-
-      let nudge = max(0.05, gap * 0.02)
-      let slope = CGVector(
-        dx: distance(CGPoint(x: point.x + nudge, y: point.y)) - distance(CGPoint(x: point.x - nudge, y: point.y)),
-        dy: distance(CGPoint(x: point.x, y: point.y + nudge)) - distance(CGPoint(x: point.x, y: point.y - nudge)),
-      )
-      let steepness = hypot(slope.dx, slope.dy)
-      guard steepness > 0 else { return nil }
-
-      point.x -= slope.dx / steepness * gap
-      point.y -= slope.dy / steepness * gap
-    }
-    return point
   }
 }

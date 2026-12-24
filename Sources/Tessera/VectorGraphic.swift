@@ -622,7 +622,7 @@ public struct VectorGraphic: Hashable, Sendable {
     }
   }
 
-  private static func shading(for paint: Paint) -> GraphicsContext.Shading {
+  static func shading(for paint: Paint) -> GraphicsContext.Shading {
     switch paint {
     case let .solid(rgba, _):
       .color(rgba.swiftUIColor)

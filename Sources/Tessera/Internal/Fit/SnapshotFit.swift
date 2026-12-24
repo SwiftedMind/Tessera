@@ -9,6 +9,10 @@ struct FitTile: Sendable {
   struct Piece: Sendable {
     var path: Path
     var color: VectorGraphic.RGBA
+    /// What it is drawn with where it runs into a neighbor of another color.
+    var blend: VectorGraphic.Paint?
+
+    var fill: VectorGraphic.Paint { blend ?? .solid(color) }
   }
 
   /// Back to front.
@@ -20,16 +24,11 @@ struct FitTile: Sendable {
   /// Shared by a shape and its mirrored or turned copies.
   let set: Int?
 
-  init(
-    pane: Path?, lead: Path?, ink: VectorGraphic.RGBA, leadInk: VectorGraphic.RGBA?, opacity: Double, set: Int? = nil,
-  ) {
+  init(pieces: [Piece], ink: VectorGraphic.RGBA, opacity: Double, set: Int? = nil) {
+    self.pieces = pieces
     self.ink = ink
     self.set = set
     self.opacity = opacity
-    pieces = [
-      lead.flatMap { path in leadInk.map { Piece(path: path, color: $0) } },
-      pane.map { Piece(path: $0, color: ink) },
-    ].compactMap(\.self)
     radius = pieces.reduce(0) { radius, piece in
       let box = piece.path.boundingRect
       return max(radius, hypot(max(abs(box.minX), abs(box.maxX)), max(abs(box.minY), abs(box.maxY))))
@@ -198,29 +197,68 @@ extension SnapshotFit {
     let areas = placements.map { Double($0.shape.area * abs($0.scaleX * $0.scaleY)) }
     let inks = FitInks(fit: fit, shapes: colors, areas: areas)
     lead = fit.look == .glass ? inks.lead : nil
-    let outlines = outlines(in: field, size: size)
+    let tileInks = zip(sources, colors).map { inks.ink(for: $1, shape: $0.shape, set: $0.set) }
+    let pieces = pieces(in: field, inks: tileInks, size: size)
     for (index, source) in sources.enumerated() {
       tiles[source.layer, default: [:]][source.entry] = FitTile(
-        pane: outlines.panes[index].map { Path($0) }, lead: outlines.leads?[index].map { Path($0) },
-        ink: inks.ink(for: colors[index], shape: source.shape, set: source.set), leadInk: lead, opacity: source.opacity,
-        set: placements[index].set,
+        pieces: pieces[index], ink: tileInks[index], opacity: source.opacity, set: placements[index].set,
       )
     }
   }
 
-  /// Every tile's outline, and the lead around it for glass. `scale` is how much larger than the snapshot the field is.
-  /// `origin` is where the snapshot's corner lies in it, and `chosen` leaves out the other tiles.
-  func outlines(
-    in field: FitField, of chosen: [Bool]? = nil, size: CGSize, scale: CGFloat = 1, origin: CGPoint = .zero,
+  /// What every tile is made of, back to front. `scale` is how much larger than the snapshot the field is. `origin` is
+  /// where the snapshot's corner lies in it, and `chosen` leaves out the other tiles.
+  func pieces(
+    in field: FitField, inks: [VectorGraphic.RGBA], of chosen: [Bool]? = nil, size: CGSize, scale: CGFloat = 1,
+    origin: CGPoint = .zero,
+  ) -> [[FitTile.Piece]] {
+    if fit.look == .connect { return links(in: field, inks: inks, scale: scale) }
+
+    let outlines = outlines(in: field, of: chosen, size: size, scale: scale, origin: origin)
+    return inks.indices.map { index in
+      [
+        outlines.leads?[index].flatMap { path in lead.map { FitTile.Piece(path: Path(path), color: $0) } },
+        outlines.panes[index].map { FitTile.Piece(path: Path($0), color: inks[index]) },
+      ].compactMap(\.self)
+    }
+  }
+
+  /// Links between shapes of one color are a single piece. Others run from one color into the next.
+  private func links(in field: FitField, inks: [VectorGraphic.RGBA], scale: CGFloat) -> [[FitTile.Piece]] {
+    let halves = FitLinks(field, amount: fit.amount).halves(.init(
+      link: fit.link, amount: fit.amount, width: max(0.5 * scale, fit.gap * scale), bend: fit.bend,
+      softness: fit.softness, hangs: linksHang,
+    ))
+    let plain = inks.map { _ in CGMutablePath() }
+    var pieces = inks.map { _ in [FitTile.Piece]() }
+    for half in halves {
+      let ink = inks[half.shape], other = inks[half.neighbor]
+      guard ink.difference(to: other) > 0.01 else {
+        plain[half.shape].addPath(half.path)
+        continue
+      }
+
+      pieces[half.shape].append(.init(path: Path(half.path), color: ink, blend: .linearGradient(
+        stops: (0...4).map { step in
+          let share = Double(step) / 4
+          // Eases into the shape's own color.
+          return .init(color: ink.blended(with: other, 0.5 * (1 - share) * (1 - share)), location: share)
+        },
+        start: half.middle, end: half.end,
+      )))
+    }
+    for (index, path) in plain.enumerated() where !path.isEmpty {
+      pieces[index].insert(.init(path: Path(path), color: inks[index]), at: 0)
+    }
+    return pieces
+  }
+
+  /// Every tile's outline, and the lead around it for glass.
+  private func outlines(
+    in field: FitField, of chosen: [Bool]?, size: CGSize, scale: CGFloat, origin: CGPoint,
   ) -> (panes: [CGPath?], leads: [CGPath?]?) {
     let gap = fit.gap * scale, growth = growth * scale
     let hairline = max(field.step.width, field.step.height) / 2
-    if fit.look == .connect {
-      let style = FitLinks.Style(
-        link: fit.link, amount: fit.amount, width: max(0.5 * scale, gap), bend: fit.bend, hangs: linksHang,
-      )
-      return (FitLinks(field, amount: fit.amount).paths(style), nil)
-    }
     if fit.look == .dots, let dots {
       return (field.dots(dots, size: size, scale: scale, origin: origin), nil)
     }

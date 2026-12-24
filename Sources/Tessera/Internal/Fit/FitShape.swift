@@ -17,6 +17,8 @@ struct FitShape: Sendable {
   let colors: [Share]
   /// How much of the plane the ink covers, in square points.
   let area: CGFloat
+  /// From 0 for an outline full of points and deep notches, like a star's, to 1 for a round or smooth one.
+  let calm: CGFloat
 
   struct Share: Sendable {
     var color: VectorGraphic.RGBA
@@ -96,7 +98,9 @@ extension FitShape {
           let ink = coverage[index]
           let left = coverage[index - 1], right = coverage[index + 1]
           let above = coverage[index - columns], below = coverage[index + columns]
-          guard ink > 0, ink < 1 || min(left, right, above, below) <= 0 else { continue }
+          // Faint pixels farther out are the soft end of a shadow, not an edge.
+          guard max(ink, left, right, above, below) >= 0.5, min(ink, left, right, above, below) < 0.5,
+                ink > 0 else { continue }
 
           let corners = SIMD4(
             coverage[index - columns - 1], coverage[index - columns + 1],
@@ -253,6 +257,51 @@ extension FitShape {
     self.core = core
     self.colors = colors
     area = CGFloat(inked) * step * step
+    calm = min(1, max(0, (Self.solidity(coverage, columns, rows) - 0.6) / 0.25))
+  }
+
+  /// How much of the smallest shape without notches around the ink it fills. Holes count as filled.
+  private static func solidity(_ coverage: [Float], _ columns: Int, _ rows: Int) -> CGFloat {
+    // Whatever the empty edge of the grid connects to is outside.
+    var isOutside = [Bool](repeating: false, count: coverage.count)
+    var open = [0]
+    isOutside[0] = true
+    while let index = open.popLast() {
+      let column = index % columns
+      for next in [
+        column > 0 ? index - 1 : index, column + 1 < columns ? index + 1 : index, index - columns, index + columns,
+      ] where coverage.indices.contains(next) && !isOutside[next] && coverage[next] < 0.5 {
+        isOutside[next] = true
+        open.append(next)
+      }
+    }
+    // The ends of every row, in order, are all a hull needs.
+    var filled = 0, ends: [(left: CGPoint, right: CGPoint)] = []
+    for row in 0..<rows {
+      let inside = (row * columns..<(row + 1) * columns).filter { !isOutside[$0] }
+      guard let left = inside.first, let right = inside.last else { continue }
+
+      filled += inside.count
+      let y = CGFloat(row)
+      ends.append((CGPoint(x: CGFloat(left % columns), y: y), CGPoint(x: CGFloat(right % columns + 1), y: y)))
+    }
+    func side(_ points: [CGPoint], _ sign: CGFloat) -> [CGPoint] {
+      points.reduce(into: []) { hull, point in
+        while hull.count > 1 {
+          let last = hull[hull.count - 1], before = hull[hull.count - 2]
+          let turn = (last.x - before.x) * (point.y - before.y) - (last.y - before.y) * (point.x - before.x)
+          guard turn * sign <= 0 else { break }
+
+          hull.removeLast()
+        }
+        hull.append(point)
+      }
+    }
+    let hull = side(ends.map(\.right), 1) + side(ends.map(\.left), -1).reversed()
+    guard hull.count > 2 else { return 1 }
+
+    let area = zip(hull, hull.dropFirst() + hull.prefix(1)).reduce(0) { $0 + $1.0.x * $1.1.y - $1.1.x * $1.0.y } / 2
+    return CGFloat(filled) / max(abs(area), 1)
   }
 
   /// Groups similar pixels and keeps the colors people would name.

@@ -36,7 +36,9 @@ enum ArtworkRecorder {
     guard let size = measure(view) else { return nil }
 
     let padded = paddedSize(for: size)
-    let scale = min(3, longestSide / max(padded.width, padded.height))
+    // Whole pixels, or the artwork would sit a little off the picture's center.
+    let longest = max(padded.width, padded.height)
+    let scale = min(3 * longest, longestSide).rounded(.down) / longest
     return render(view, size: size, padded: padded, scale: scale, colorScheme: colorScheme).map { ($0, padded) }
   }
 
