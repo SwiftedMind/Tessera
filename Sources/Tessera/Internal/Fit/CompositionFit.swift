@@ -248,7 +248,8 @@ final class FitRegrowth: Sendable {
     )
     let pieces = field.map {
       fit.pieces(
-        in: $0, inks: indices.map { copies[$0].tile.ink }, of: isChosen, size: composition.snapshot.size, scale: scale,
+        in: $0, inks: indices.map { copies[$0].tile.ink }, of: isChosen, size: composition.snapshot.tileSize,
+        scale: scale,
         origin: composition.origin,
       )
     }

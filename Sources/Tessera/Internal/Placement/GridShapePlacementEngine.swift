@@ -201,6 +201,7 @@ enum GridShapePlacementEngine {
         polygons: CollisionMath.polygons(for: pinnedSymbol.collisionShape),
         boundingRadius: pinnedSymbol.collisionShape.boundingRadius(atScale: collisionTransform.scale),
         minimumSpacing: 0,
+        repeats: pinnedSymbol.repeats,
       )
     }
     let pinnedIndices = Array(pinnedColliders.indices)

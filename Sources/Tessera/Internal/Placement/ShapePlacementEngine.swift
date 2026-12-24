@@ -25,6 +25,8 @@ enum ShapePlacementEngine {
   ///   - pinnedSymbolDescriptors: Symbols that must be placed at fixed positions before sampling.
   ///   - edgeBehavior: The edge behavior to apply when testing collisions.
   ///   - placement: The placement mode configuration to use.
+  ///   - fieldSize: The area steering fields span and repeat over, when a layout covers several tiles at once. Only
+  ///     tilings and connected tiles do.
   ///   - symmetry: Wallpaper symmetry to repeat the symbols by.
   ///   - region: Optional polygon region in tile space used to constrain placement.
   ///   - alphaMask: Optional alpha mask used to constrain placement.
@@ -38,6 +40,7 @@ enum ShapePlacementEngine {
     pinnedSymbolDescriptors: [PinnedSymbolDescriptor] = [],
     edgeBehavior: TesseraEdgeBehavior = .seamlessWrapping,
     placement: PlacementModel,
+    fieldSize: CGSize? = nil,
     symmetry: LayerSymmetry = .none,
     region: TesseraResolvedPolygonRegion? = nil,
     alphaMask: (any PlacementMask)? = nil,
@@ -83,6 +86,7 @@ enum ShapePlacementEngine {
         pinnedSymbolDescriptors: pinnedSymbolDescriptors,
         edgeBehavior: edgeBehavior,
         configuration: latticeConfiguration,
+        fieldSize: fieldSize,
         region: region,
         alphaMask: alphaMask,
         placementBounds: gridPlacementBounds,
@@ -106,6 +110,7 @@ enum ShapePlacementEngine {
         pinnedSymbolDescriptors: pinnedSymbolDescriptors,
         edgeBehavior: edgeBehavior,
         configuration: connectedConfiguration,
+        fieldSize: fieldSize,
         region: region,
         alphaMask: alphaMask,
       )

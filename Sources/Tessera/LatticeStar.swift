@@ -118,8 +118,10 @@ struct StarLayout {
   private var down: [Double] = []
   private var phases: [Double] = []
 
+  /// `isLarge` is for a size of several tiles, which must not fall apart into equal parts.
   init?(
     _ star: LatticeStar, in size: CGSize, edge target: CGFloat, shift: Double, seed: UInt64, wraps: Bool,
+    isLarge: Bool = false,
   ) {
     guard size.width > 0, size.height > 0, target.isFinite, target > 0 else { return nil }
 
@@ -129,7 +131,7 @@ struct StarLayout {
     directions = star.directions
     // A tiny edge on a huge canvas would never finish.
     let edge = max(Double(target), (size.width * size.height / 12000).squareRoot())
-    guard chooseLines(edge: edge) else { return nil }
+    guard chooseLines(edge: edge, isLarge: isLarge) else { return nil }
 
     var generator = SeededGenerator(seed: seed ^ 0x57A2_1A5E)
     var start: [Double] = []
@@ -172,7 +174,7 @@ struct StarLayout {
   // MARK: - Lines
 
   /// Whole numbers of lines per tile stand in for the exact sines and cosines, so both ends of the tile match.
-  private mutating func chooseLines(edge target: Double) -> Bool {
+  private mutating func chooseLines(edge target: Double, isLarge: Bool) -> Bool {
     let pull = 2 / Double(directions.count)
     guard wraps else {
       across = directions.map { $0.dx * pull }
@@ -205,7 +207,8 @@ struct StarLayout {
 
       let edge = CGSize(width: size.width / across.length, height: size.height / down.length)
       let stretch = log(edge.width / edge.height), change = log((edge.width * edge.height).squareRoot() / target)
-      let cost = stretch * stretch * 90 + change * change * 6
+      let repeats = isLarge ? Self.repeats(across: across.counts, down: down.counts) : 1
+      let cost = stretch * stretch * 90 + change * change * 6 + (repeats > 1 ? 1 : 0)
         + across.error / (across.length * across.length) * 6 + down.error / (down.length * down.length) * 6
       if best.map({ cost < $0.cost }) ?? true { best = (cost, across.counts, down.counts, edge) }
     }
@@ -213,6 +216,18 @@ struct StarLayout {
 
     (across, down, edge) = (best.across, best.down, best.edge)
     return true
+  }
+
+  /// How many equal parts a layout with these counts has.
+  private static func repeats(across: [Double], down: [Double]) -> Int {
+    var divisor = 0
+    for first in across.indices {
+      for second in across.indices.dropFirst(first + 1) {
+        var other = Int(abs(across[first] * down[second] - across[second] * down[first]))
+        while other != 0 { (divisor, other) = (other, divisor % other) }
+      }
+    }
+    return divisor
   }
 
   // MARK: - Sites

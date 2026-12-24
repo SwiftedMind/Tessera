@@ -603,11 +603,13 @@ struct SnapshotLayerDrawing {
     return copies
   }
 
+  /// `known` placements choose what the variants of a changing symbol look like before the ones that are drawn.
   init(
     symbols source: [Symbol],
     placements: [SnapshotPlacementDescriptor],
     pins: [PinnedSymbol] = [],
     copiesPerSet: Int = 1,
+    variantsLike known: [SnapshotPlacementDescriptor] = [],
   ) {
     sourceSymbols = source
     self.copiesPerSet = max(1, copiesPerSet)
@@ -648,7 +650,8 @@ struct SnapshotLayerDrawing {
       if symbol.isInstanceAware { counts[symbol.id] = max(1, symbol.variantCount) }
     }
     adaptations = symbols.contains { $0.variantArtwork != nil } ? VariantArtwork() : nil
-    variants = variantCounts.isEmpty ? [] : Self.buildResolvedSymbolVariants(symbols: symbols, placements: placements)
+    variants = variantCounts.isEmpty
+      ? [] : Self.buildResolvedSymbolVariants(symbols: symbols, placements: known + placements)
   }
 
   struct ResolvedSymbolVariant: Identifiable {

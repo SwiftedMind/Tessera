@@ -53,6 +53,8 @@ struct SnapshotPlacementDescriptor: Hashable {
   /// Zero-based occurrence index among placements sharing `renderSymbolId` in this layer. A star layout uses the
   /// number of the spot instead, which stays with it while the layout moves.
   var occurrenceIndex: Int = 0
+  /// Colors the tile behind the shape in place of `occurrenceIndex`.
+  var tileNumber: Int?
   var isGridCell: Bool = false
   /// Deterministic per-placement seed derived from the layer seed and placement sequence.
   var instanceSeed: UInt64 = 0
@@ -135,7 +137,7 @@ struct SnapshotRenderModel {
   var baseBlendMode: TesseraBlendMode = .normal
   var additionalLayers: [SnapshotPatternLayer] = []
   var mosaics: [SnapshotMosaicLayer]
-  let pinOverlay: SnapshotLayerDrawing?
+  var pinOverlay: SnapshotLayerDrawing?
   /// Tiles below all layers, when the pattern uses `PatternFit`.
   var fit: SnapshotFit?
   var resolvedRegion: TesseraResolvedPolygonRegion?

@@ -78,6 +78,13 @@ public struct TesseraSnapshot: @unchecked Sendable {
 
   var requestKey: SnapshotRequestKey
   var renderModel: SnapshotRenderModel
+  /// How many tiles lie side by side in this snapshot, each with its own arrangement.
+  public internal(set) var repeats = SIMD2(1, 1)
+
+  /// The size of one tile. Smaller than `size` when the snapshot varies its repeats.
+  public var tileSize: CGSize {
+    CGSize(width: size.width / CGFloat(repeats.x), height: size.height / CGFloat(repeats.y))
+  }
 }
 
 /// Renders a precomputed `TesseraSnapshot` without re-running placement.

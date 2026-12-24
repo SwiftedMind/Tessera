@@ -117,10 +117,12 @@ public struct TesseraShiftLoop: Sendable {
   /// Prepares the loop, or returns `nil` when no layer of `pattern` has a star layout.
   ///
   /// It begins with the pattern as it is. With `scrubbing`, only that layer moves and the time is its own `shift`, so a
-  /// control can move back and forth through the loop.
+  /// control can move back and forth through the loop. With `varyingRepeats`, every repeat of a tile gets its own
+  /// arrangement, like in `TesseraRenderer.varyingRepeats(in:covering:)` for a picture of that size.
   public init?(
     pattern: Pattern, mode: Mode, seed: Seed = .automatic, region: Region = .rectangle,
     regionRendering: RegionRendering = .clipped, pinnedSymbols: [PinnedSymbol] = [], scrubbing target: Target? = nil,
+    varyingRepeats area: CGSize? = nil,
   ) async throws {
     let layers = [(Target.base, pattern.placement)] + pattern.additionalLayers
       .map { (Target.layer($0.id), $0.placement) }
@@ -133,9 +135,16 @@ public struct TesseraShiftLoop: Sendable {
     isScrubbed = target != nil
 
     let seed = Seed.fixed(TesseraRenderer(pattern).resolveSeed(seed))
-    var still = try await TesseraRenderer(pattern).makeSnapshot(
-      mode: mode, seed: seed, region: region, regionRendering: regionRendering, pinnedSymbols: pinnedSymbols,
-    )
+    @Sendable func arrange(_ pattern: Pattern) async throws -> TesseraSnapshot {
+      let renderer = TesseraRenderer(pattern)
+      let snapshot = try await renderer.makeSnapshot(
+        mode: mode, seed: seed, region: region, regionRendering: regionRendering, pinnedSymbols: pinnedSymbols,
+      )
+      guard let area else { return snapshot }
+
+      return try await renderer.varyingRepeats(in: snapshot, covering: area) ?? snapshot
+    }
+    var still = try await arrange(pattern)
     still.renderModel.fit?.holdStyle()
     self.still = still
     var plain = pattern
@@ -159,9 +168,7 @@ public struct TesseraShiftLoop: Sendable {
         group.addTask {
           let amount = Double(step) / Double(steps)
           let shifted = target.map { base.shifting($0, to: amount) } ?? base.shifted(by: amount)
-          return try await (step, TesseraRenderer(shifted).makeSnapshot(
-            mode: mode, seed: seed, region: region, regionRendering: regionRendering, pinnedSymbols: pinnedSymbols,
-          ))
+          return try await (step, arrange(shifted))
         }
       }
       return try await group.reduce(into: [:]) { $0[$1.0] = $1.1 }
@@ -303,15 +310,15 @@ public struct TesseraShiftLoop: Sendable {
     let open = max(0, min(1, 1.5 * (2 * share - 1)))
     let size = max(0.02, open * open * (3 - 2 * open))
     var placement = route.looks[current.look]
-    // A video keeps the color as long as the shape stays. A control lands on the exact colors of each layout.
-    if isScrubbed { placement.occurrenceIndex = current.number } else { unchanged = share }
+    // A shape that cycles through colors of its own keeps the same one in a video. Only tiles can fade to another.
+    if isScrubbed { placement.occurrenceIndex = current.number } else { placement.tileNumber = current.number }
     if unchanged < 1, let other = steps.lazy.compactMap({ stop($0) }).first(where: {
-      $0.look != current.look || isScrubbed && $0.number != current.number
+      $0.look != current.look || $0.number != current.number
     }) {
       let next = route.looks[other.look]
       placement.neighborInTime = .init(
         symbolId: next.renderSymbolId, sourceOrder: next.sourceOrder,
-        occurrenceIndex: isScrubbed ? other.number : next.occurrenceIndex, tint: next.tint,
+        occurrenceIndex: other.number, tint: next.tint,
         share: min(0.5, 1 - unchanged),
       )
     }
@@ -411,6 +418,7 @@ public struct TesseraShiftLoop: Sendable {
       }
       route.repeats = index != nil
       route.skipShortVisits(under: shortestVisit)
+      if shortestVisit > 0 { route.holdColors(loop: frames.count) }
       routes.append(route)
     }
     // Spots that appear along the way come first. Everything left goes around in circles.
@@ -423,6 +431,40 @@ public struct TesseraShiftLoop: Sendable {
 }
 
 private extension TesseraShiftLoop.Route {
+  /// Starts every spot in the color the pattern has there and keeps it. A shape that ends the loop in the place of one
+  /// with another color takes it on during its longest move.
+  mutating func holdColors(loop steps: Int) {
+    let count = stops.count, shapes = stops.map(\.look), numbers = stops.map(\.number)
+    let origin = repeats ? shapes.indices.first { shapes[$0] != shapes[($0 + count - 1) % count] } ?? 0 : 0
+    var visits: [[Int]] = []
+    for step in 0..<count {
+      let index = (origin + step) % count
+      if let last = visits.last?.last, shapes[last] == shapes[index] {
+        visits[visits.count - 1].append(index)
+      } else {
+        visits.append([index])
+      }
+    }
+    func move(_ index: Int) -> Double { stops[index].dx * stops[index].dx + stops[index].dy * stops[index].dy }
+    for visit in visits {
+      // The places in the visit where a loop begins.
+      let begins = visit.indices.filter { (start + visit[$0]) % steps == 0 }
+      // Without any other shape on the route, the last stop leads back to the first one.
+      let ends = begins.dropFirst() + (repeats && visits.count == 1 ? [count] : [])
+      var changes = zip(begins, ends).map { from, to in
+        (at: (from..<to).max { move(visit[$0]) < move(visit[$1]) }!, number: numbers[visit[to % visit.count]])
+      }[...]
+      var number = numbers[visit[begins.first ?? visit.count / 2]]
+      for (place, index) in visit.enumerated() {
+        stops[index].number = number
+        if let change = changes.first, change.at == place {
+          number = change.number
+          changes.removeFirst()
+        }
+      }
+    }
+  }
+
   /// Keeps the shape before when another one would only show up for a moment.
   mutating func skipShortVisits(under length: Int) {
     let count = stops.count

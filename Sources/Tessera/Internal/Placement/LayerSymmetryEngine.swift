@@ -205,6 +205,7 @@ enum LayerSymmetryEngine {
         polygons: CollisionMath.polygons(for: pin.collisionShape),
         boundingRadius: pin.collisionShape.boundingRadius(atScale: pin.scale),
         minimumSpacing: 0,
+        repeats: pin.repeats,
       )
     }
     var expanded: [ShapePlacementEngine.PlacedSymbolDescriptor] = []

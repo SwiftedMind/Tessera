@@ -33,13 +33,17 @@ enum ShapePlacementSteering {
     private var defaultValue: Double
     private let transformSymbolIDs: Set<UUID>?
     private var timePhase: Double
+    /// Whether the field starts over at every multiple of its size.
+    private let repeats: Bool
 
     fileprivate init(
       field: PlacementModel.SteeringField,
       canvasSize: CGSize,
       defaultValue: Double,
       time: Double = 0,
+      repeats: Bool,
     ) {
+      self.repeats = repeats
       lower = ShapePlacementSteering.sanitize(field.values.lowerBound, fallback: defaultValue)
       upper = ShapePlacementSteering.sanitize(field.values.upperBound, fallback: defaultValue)
       easing = field.easing
@@ -116,6 +120,7 @@ enum ShapePlacementSteering {
     }
 
     func value(at position: CGPoint) -> Double {
+      let position = repeats ? ShapePlacementWrapping.wrappedPosition(position, in: canvasSize) : position
       let progress = evaluateProgress(preparedShape, at: position)
       let eased = ShapePlacementSteering.easedProgress(progress, easing: easing)
       let interpolated = lower + (upper - lower) * eased
@@ -125,6 +130,7 @@ enum ShapePlacementSteering {
     /// Returns the local field flow direction angle in radians at `position` (tangent for curl/vortex, gradient
     /// otherwise).
     func gradientAngle(at position: CGPoint) -> Double {
+      let position = repeats ? ShapePlacementWrapping.wrappedPosition(position, in: canvasSize) : position
       switch preparedShape {
       case let .linear(_, axisX, axisY, _):
         return atan2(axisY, axisX)
@@ -371,10 +377,11 @@ enum ShapePlacementSteering {
     canvasSize: CGSize,
     defaultValue: Double = 1,
     time: Double = 0,
+    repeats: Bool = false,
   ) -> Evaluator? {
     guard let field else { return nil }
 
-    return Evaluator(field: field, canvasSize: canvasSize, defaultValue: defaultValue, time: time)
+    return Evaluator(field: field, canvasSize: canvasSize, defaultValue: defaultValue, time: time, repeats: repeats)
   }
 
   static func value(

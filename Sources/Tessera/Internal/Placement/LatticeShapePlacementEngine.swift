@@ -31,6 +31,7 @@ enum LatticeShapePlacementEngine {
     pinnedSymbolDescriptors: [PinnedSymbolDescriptor],
     edgeBehavior: TesseraEdgeBehavior,
     configuration: PlacementModel.Lattice,
+    fieldSize: CGSize? = nil,
     region: TesseraResolvedPolygonRegion? = nil,
     alphaMask: (any PlacementMask)? = nil,
     placementBounds: CGRect? = nil,
@@ -55,7 +56,7 @@ enum LatticeShapePlacementEngine {
     if case let .star(star, shift) = configuration.geometry {
       starLayout = StarLayout(
         star, in: placementRect.size, edge: min(resolvedGrid.cellSize.width, resolvedGrid.cellSize.height),
-        shift: shift, seed: configuration.seed, wraps: edgeBehavior == .seamlessWrapping,
+        shift: shift, seed: configuration.seed, wraps: edgeBehavior == .seamlessWrapping, isLarge: fieldSize != nil,
       )
       sites = (starLayout?.sites ?? []).enumerated().map { index, site in
         LatticeSite(
@@ -69,6 +70,9 @@ enum LatticeShapePlacementEngine {
       geometry: configuration.geometry,
       subdivision: configuration.subdivision,
       seed: configuration.seed,
+      tiles: fieldSize.map {
+        SIMD2(Int((size.width / $0.width).rounded()), Int((size.height / $0.height).rounded()))
+      } ?? SIMD2(1, 1),
       into: &sites,
     )
     guard sites.isEmpty == false else { return [] }
@@ -90,23 +94,27 @@ enum LatticeShapePlacementEngine {
     // 3. Hoist steering evaluators, polygon cache, wrap offsets, and pinned colliders.
     let scaleEvaluator = ShapePlacementSteering.evaluator(
       for: configuration.steering.scaleMultiplier,
-      canvasSize: size,
+      canvasSize: fieldSize ?? size,
       defaultValue: 1,
+      repeats: fieldSize != nil,
     )
     let rotationMultiplierEvaluator = ShapePlacementSteering.evaluator(
       for: configuration.steering.rotationMultiplier,
-      canvasSize: size,
+      canvasSize: fieldSize ?? size,
       defaultValue: 1,
+      repeats: fieldSize != nil,
     )
     let rotationOffsetEvaluator = ShapePlacementSteering.evaluator(
       for: configuration.steering.rotationOffsetDegrees,
-      canvasSize: size,
+      canvasSize: fieldSize ?? size,
       defaultValue: 0,
+      repeats: fieldSize != nil,
     )
     let opacityEvaluator = ShapePlacementSteering.evaluator(
       for: configuration.steering.opacityMultiplier,
-      canvasSize: size,
+      canvasSize: fieldSize ?? size,
       defaultValue: 1,
+      repeats: fieldSize != nil,
     )
     // Primary field used by `.alignToField` rotation rule.
     let alignmentFieldEvaluator = rotationOffsetEvaluator ?? scaleEvaluator ?? rotationMultiplierEvaluator ??
@@ -148,6 +156,7 @@ enum LatticeShapePlacementEngine {
         polygons: polygons,
         boundingRadius: pinned.collisionShape.boundingRadius(atScale: pinned.scale),
         minimumSpacing: 0,
+        repeats: pinned.repeats,
       )
     }
     let wrapOffsets = ShapePlacementWrapping.wrapOffsets(for: size, edgeBehavior: edgeBehavior)
@@ -557,6 +566,7 @@ enum LatticeShapePlacementEngine {
     geometry: LatticeGeometry,
     subdivision: LatticeSubdivision,
     seed: UInt64,
+    tiles: SIMD2<Int> = SIMD2(1, 1),
     into output: inout [LatticeSite],
   ) {
     let cellW = grid.cellSize.width
@@ -572,6 +582,7 @@ enum LatticeShapePlacementEngine {
         cellCount: cellCount,
         relaxationIterations: relaxationIterations,
         seed: effectiveSeed,
+        tiles: tiles,
       )
       let avgSide = sqrt((tileSize.width * tileSize.height) / CGFloat(max(1, cells.count)))
       for (i, cell) in cells.enumerated() {

@@ -7,7 +7,7 @@ import CoreGraphics
 /// Move one copy and ``carry(_:to:)`` tells where each of the others has to go for the layout to stay symmetric.
 public struct SymmetryCopy: Hashable, Sendable {
   /// Equal for all copies of one motif, within one snapshot.
-  public let set: Int
+  public internal(set) var set: Int
   /// Copies in a set that share this number have the same neighbors at the same distances, so what fits around one
   /// fits around all of them. Turned copies differ when a tile stretches its cells, and cells may hold other motifs.
   public let surroundings: Int

@@ -124,26 +124,9 @@ struct MosaicPlacementPlanner {
       globalMask: resolvedGlobalAlphaMask,
       onEvent: { _ in },
     )
-    let leaves = snapshot.renderModel.baseDrawing.sourceSymbols.renderableLeafLookupByID
-    let editedBaseDescriptors: [ShapePlacementEngine.PlacedSymbolDescriptor] = snapshot.renderModel.baseDrawing
-      .placements.enumerated().compactMap { index, placement in
-        guard placement.opacity > 0, let leaf = leaves[placement.renderSymbolId] else { return nil }
-
-        return ShapePlacementEngine.PlacedSymbolDescriptor(
-          symbolId: placement.symbolId,
-          renderSymbolId: placement.renderSymbolId,
-          zIndex: placement.zIndex,
-          sourceOrder: index,
-          position: placement.position,
-          rotationRadians: placement.rotationRadians,
-          scale: abs(placement.scale) * max(abs(placement.scaleX), abs(placement.scaleY)),
-          scaleX: placement.scaleX,
-          scaleY: placement.scaleY,
-          opacity: placement.opacity,
-          clipRect: placement.clipRect,
-          collisionShape: leaf.collisionShape,
-        )
-      }
+    let editedBaseDescriptors = Self.placedDescriptors(
+      of: snapshot.renderModel.baseDrawing.placements, symbols: snapshot.renderModel.baseDrawing.sourceSymbols,
+    )
     try Task.checkCancellation()
     let rebuiltLayers = try await placeAdditionalLayers(
       edgeBehavior: edgeBehavior,
@@ -154,6 +137,31 @@ struct MosaicPlacementPlanner {
     var updated = snapshot
     updated.renderModel.additionalLayers = rebuiltLayers
     return try await updated.applyingFit(inputs.pattern.fit)
+  }
+
+  /// Finished placements the way the planner sees them, for planning more around them.
+  static func placedDescriptors(
+    of placements: [SnapshotPlacementDescriptor], symbols: [Symbol],
+  ) -> [ShapePlacementEngine.PlacedSymbolDescriptor] {
+    let leaves = symbols.renderableLeafLookupByID
+    return placements.enumerated().compactMap { index, placement in
+      guard placement.opacity > 0, let leaf = leaves[placement.renderSymbolId] else { return nil }
+
+      return ShapePlacementEngine.PlacedSymbolDescriptor(
+        symbolId: placement.symbolId,
+        renderSymbolId: placement.renderSymbolId,
+        zIndex: placement.zIndex,
+        sourceOrder: index,
+        position: placement.position,
+        rotationRadians: placement.rotationRadians,
+        scale: abs(placement.scale) * max(abs(placement.scaleX), abs(placement.scaleY)),
+        scaleX: placement.scaleX,
+        scaleY: placement.scaleY,
+        opacity: placement.opacity,
+        clipRect: placement.clipRect,
+        collisionShape: leaf.collisionShape,
+      )
+    }
   }
 }
 
@@ -174,7 +182,7 @@ extension MosaicPlacementPlanner {
   }
 }
 
-private extension MosaicPlacementPlanner {
+extension MosaicPlacementPlanner {
   /// Placement mask for one mosaic, optionally intersected with a global alpha mask region.
   struct MosaicPlacementMask: PlacementMask {
     var shapeMask: MosaicShapeMask
@@ -564,6 +572,7 @@ private extension MosaicPlacementPlanner {
     placement: PlacementModel,
     layerSeed: UInt64,
     canvasSize: CGSize,
+    repeatsFields: Bool = false,
   ) -> [SnapshotPlacementDescriptor] {
     let metadataBySymbolID = symbols.renderOrderMetadataBySymbolID
     let morphField: PlacementModel.SteeringField? = switch placement {
@@ -594,11 +603,13 @@ private extension MosaicPlacementPlanner {
       for: morphField,
       canvasSize: canvasSize,
       defaultValue: 0.5,
+      repeats: repeatsFields,
     )
     let colorEvaluator = ShapePlacementSteering.evaluator(
       for: colorField,
       canvasSize: canvasSize,
       defaultValue: 0.5,
+      repeats: repeatsFields,
     )
     let hasMorphField = morphEvaluator != nil
     let hasColorField = colorEvaluator != nil
@@ -893,7 +904,7 @@ private extension MosaicPlacementPlanner {
   }
 
   /// How many placements in a row a symmetry turns out as one set. Tiling repeats the same set in every cell.
-  private func copiesPerSet(placement: TesseraPlacement, symmetry: LayerSymmetry) -> Int {
+  func copiesPerSet(placement: TesseraPlacement, symmetry: LayerSymmetry) -> Int {
     if case let .lattice(lattice) = placement, lattice.symmetry != .none { return .max }
     return LayerSymmetryOrbit(symmetry: symmetry, tileSize: inputs.resolvedSize)?.count ?? 1
   }
@@ -1251,7 +1262,7 @@ private extension MosaicPlacementPlanner {
   }
 }
 
-private extension MosaicPlacementPlanner.MosaicPlacementMask {
+extension MosaicPlacementPlanner.MosaicPlacementMask: ShapePlacementMaskOptimizing {
   func shapePlacementMaskValidationResult(
     collisionTransform: CollisionTransform,
     transformBasis: CollisionTransformBasis,
@@ -1282,8 +1293,6 @@ private extension MosaicPlacementPlanner.MosaicPlacementMask {
     )
   }
 }
-
-extension MosaicPlacementPlanner.MosaicPlacementMask: ShapePlacementMaskOptimizing {}
 
 /// Builds deterministic fingerprints for strict snapshot compatibility checks.
 enum TesseraFingerprintBuilder {

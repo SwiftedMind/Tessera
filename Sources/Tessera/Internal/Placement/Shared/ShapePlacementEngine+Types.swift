@@ -76,6 +76,8 @@ extension ShapePlacementEngine {
     var scale: CGFloat
     /// The collision shape used for overlap testing.
     var collisionShape: CollisionShape
+    /// Whether every repeat of the tile has this symbol. One that belongs to a single repeat stays where it is.
+    var repeats = true
   }
 
   /// Represents a symbol that has been accepted into the tile.
@@ -133,6 +135,8 @@ extension ShapePlacementEngine {
     var boundingRadius: CGFloat
     /// Local spacing requirement used for pairwise spacing checks.
     var minimumSpacing: CGFloat
+    /// See ``PinnedSymbolDescriptor/repeats``.
+    var repeats: Bool
 
     init(
       collisionShape: CollisionShape,
@@ -141,12 +145,14 @@ extension ShapePlacementEngine {
       boundingRadius: CGFloat,
       minimumSpacing: CGFloat,
       worldGeometry: PreparedCollisionGeometry? = nil,
+      repeats: Bool = true,
     ) {
       self.collisionShape = collisionShape
       self.collisionTransform = collisionTransform
       self.polygons = polygons
       self.boundingRadius = boundingRadius
       self.minimumSpacing = minimumSpacing
+      self.repeats = repeats
       self.worldGeometry = worldGeometry ?? CollisionMath.prepareWorldGeometry(
         for: collisionShape,
         transform: collisionTransform,

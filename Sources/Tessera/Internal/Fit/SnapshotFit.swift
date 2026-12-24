@@ -117,8 +117,19 @@ extension TesseraSnapshot {
   mutating func updateFit(isRefitting: Bool = false) {
     guard var fit = renderModel.fit else { return }
 
-    fit.grow(around: renderModel, size: size, keepsField: isRefitting)
+    fit.grow(around: renderModel, size: size, tileSize: tileSize, keepsField: isRefitting)
     renderModel.fit = fit
+  }
+
+  /// Grows the first tile's Fit around the shapes of all others, with the same colors and reach.
+  mutating func spreadFit() async {
+    guard var fit = renderModel.fit else { return }
+
+    let added = await FitShapes.measure(renderModel.fitLayers.map(\.drawing), except: Set(fit.shapes.keys))
+    fit.shapes.merge(added) { known, _ in known }
+    fit.holdStyle()
+    renderModel.fit = fit
+    updateFit()
   }
 }
 
@@ -133,7 +144,9 @@ extension SnapshotFit {
     self.shapes = shapes
   }
 
-  fileprivate mutating func grow(around model: SnapshotRenderModel, size: CGSize, keepsField: Bool) {
+  fileprivate mutating func grow(
+    around model: SnapshotRenderModel, size: CGSize, tileSize: CGSize, keepsField: Bool,
+  ) {
     struct Source {
       var layer: Layer
       var entry: Int
@@ -158,7 +171,7 @@ extension SnapshotFit {
           let scaleX = placement.scale * placement.scaleX, scaleY = placement.scale * placement.scaleY
           guard scaleX != 0, scaleY != 0 else { continue }
 
-          let set = placement.occurrenceIndex / drawing.copiesPerSet
+          let set = (placement.tileNumber ?? placement.occurrenceIndex) / drawing.copiesPerSet
           var neighbor = placement.neighborInTime
           neighbor?.occurrenceIndex /= drawing.copiesPerSet
           sources.append(Source(
@@ -192,6 +205,10 @@ extension SnapshotFit {
     let known = keepsField ? field.flatMap { $0.wraps || $0.margin >= fit.gap / 2 ? $0 : nil } : nil
     let current = known ?? FitField(
       placements: placements, size: size, wraps: model.edgeBehavior == .seamlessWrapping, margin: fit.gap / 2,
+      samples: min(
+        FitField.standardSamples * size.width * size.height / max(1, tileSize.width * tileSize.height),
+        FitField.standardSamples * 12,
+      ),
     )
     field = keepsField ? current : nil
     guard let field = current else { return }
@@ -220,7 +237,7 @@ extension SnapshotFit {
         with: inks.ink(for: other, shape: neighbor.sourceOrder, set: neighbor.occurrenceIndex), neighbor.share,
       )
     }
-    let pieces = pieces(in: field, inks: tileInks, size: size)
+    let pieces = pieces(in: field, inks: tileInks, size: tileSize)
     for (index, source) in sources.enumerated() {
       tiles[source.layer, default: [:]][source.entry] = FitTile(
         pieces: pieces[index], ink: tileInks[index], opacity: source.opacity, set: placements[index].set,
@@ -228,7 +245,8 @@ extension SnapshotFit {
     }
   }
 
-  /// What every tile is made of, back to front. `scale` is how much larger than the snapshot the field is. `origin` is
+  /// What every tile is made of, back to front. `size` is one repeat's. `scale` is how much larger the field is.
+  /// `origin` is
   /// where the snapshot's corner lies in it, and `chosen` leaves out the other tiles.
   func pieces(
     in field: FitField, inks: [VectorGraphic.RGBA], of chosen: [Bool]? = nil, size: CGSize, scale: CGFloat = 1,
@@ -329,8 +347,10 @@ private enum FitShapes {
   }
 
   @concurrent
-  static func measure(_ drawings: [SnapshotLayerDrawing]) async -> [SnapshotRenderSymbolKey: FitShape] {
-    let artwork = await artwork(of: drawings)
+  static func measure(
+    _ drawings: [SnapshotLayerDrawing], except known: Set<SnapshotRenderSymbolKey> = [],
+  ) async -> [SnapshotRenderSymbolKey: FitShape] {
+    let artwork = await artwork(of: drawings, except: known)
     return await withTaskGroup(of: (SnapshotRenderSymbolKey, FitShape?).self) { group in
       for (key, artwork) in artwork {
         group.addTask {
@@ -345,24 +365,28 @@ private enum FitShapes {
   }
 
   @MainActor
-  private static func artwork(of drawings: [SnapshotLayerDrawing]) -> [SnapshotRenderSymbolKey: Artwork] {
+  private static func artwork(
+    of drawings: [SnapshotLayerDrawing], except known: Set<SnapshotRenderSymbolKey>,
+  ) -> [SnapshotRenderSymbolKey: Artwork] {
     func picture(_ view: some View) -> Artwork? {
       ArtworkRecorder.picture(of: view, longestSide: FitShape.resolution * 1.3).map { .picture($0.image, $0.size) }
     }
     var artwork: [SnapshotRenderSymbolKey: Artwork] = [:]
     for drawing in drawings {
-      for symbol in drawing.symbols where !drawing.isField(symbol.id) {
+      for symbol in drawing.symbols where !drawing.isField(symbol.id) && !known.contains(.generated(symbol.id)) {
         if let graphic = symbol.resolvedVectorGraphic() {
           artwork[.generated(symbol.id)] = .graphic(graphic)
         } else if symbol.isInstanceAware {
-          for variant in drawing.variants where variant.symbol.id == symbol.id {
+          for variant in drawing.variants where variant.symbol.id == symbol.id && !known.contains(variant.id) {
             artwork[variant.id] = picture(symbol.makeView(context: variant.context))
           }
         } else {
           artwork[.generated(symbol.id)] = picture(symbol.makeView())
         }
       }
-      for pin in drawing.pinnedSymbols { artwork[.pinned(pin.id)] = picture(pin.makeView()) }
+      for pin in drawing.pinnedSymbols where !known.contains(.pinned(pin.id)) {
+        artwork[.pinned(pin.id)] = picture(pin.makeView())
+      }
     }
     return artwork
   }

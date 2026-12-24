@@ -22,11 +22,14 @@ public struct TesseraVoronoiCell: Hashable, Sendable {
 public extension LatticeGeometry {
   /// Computes an exact seamless toroidal Centroidal Voronoi tessellation inside `tileSize`
   /// using 3×3 periodic half-plane clipping and Lloyd relaxation.
+  ///
+  /// An area of several `tiles` starts with `cellCount` cells in each of them.
   static func voronoiCells(
     in tileSize: CGSize,
     cellCount: Int,
     relaxationIterations: Int = 3,
     seed: UInt64 = 1,
+    tiles: SIMD2<Int> = SIMD2(1, 1),
   ) -> [TesseraVoronoiCell] {
     let w = max(1, tileSize.width), h = max(1, tileSize.height)
     let count = max(2, min(256, cellCount))
@@ -36,8 +39,9 @@ public extension LatticeGeometry {
     // Stratified jittered initial seeds so Voronoi cells start evenly distributed.
     let gridSide = max(1, Int(ceil(sqrt(Double(count)))))
     var sites: [CGPoint] = []
-    sites.reserveCapacity(count)
-    for i in 0..<count {
+    sites.reserveCapacity(count * tiles.x * tiles.y)
+    for index in 0..<(count * tiles.x * tiles.y) {
+      let i = index % count, tile = index / count
       let gx = Double(i % gridSide)
       let gy = Double(i / gridSide)
       let jx = (gx + Double.random(in: 0.12...0.88, using: &rng)) / Double(gridSide)
@@ -45,7 +49,10 @@ public extension LatticeGeometry {
         1,
         Int(ceil(Double(count) / Double(gridSide))),
       ))
-      sites.append(CGPoint(x: CGFloat(jx) * w, y: CGFloat(jy) * h))
+      sites.append(CGPoint(
+        x: CGFloat((jx + Double(tile % tiles.x)) / Double(tiles.x)) * w,
+        y: CGFloat((jy + Double(tile / tiles.x)) / Double(tiles.y)) * h,
+      ))
     }
 
     func computePolygons(for pts: [CGPoint]) -> [[CGPoint]] {
@@ -68,14 +75,18 @@ public extension LatticeGeometry {
           CGPoint(x: p.x + w, y: p.y + h),
           CGPoint(x: p.x - w, y: p.y + h),
         ]
+        var reach = CGFloat.infinity
         for q in periodic {
           if q.isCenter, q.idx == idx { continue }
-          let mx = (p.x + q.x) * 0.5
-          let my = (p.y + q.y) * 0.5
           let nx = q.x - p.x
           let ny = q.y - p.y
+          // The border to a point this far away lies outside of the cell.
+          if nx * nx + ny * ny > reach { continue }
+          let mx = (p.x + q.x) * 0.5
+          let my = (p.y + q.y) * 0.5
           poly = clipPolygon(poly, anchorX: mx, anchorY: my, normalX: nx, normalY: ny)
           if poly.count < 3 { break }
+          reach = 4.001 * poly.reduce(0) { max($0, ($1.x - p.x) * ($1.x - p.x) + ($1.y - p.y) * ($1.y - p.y)) }
         }
         return poly
       }

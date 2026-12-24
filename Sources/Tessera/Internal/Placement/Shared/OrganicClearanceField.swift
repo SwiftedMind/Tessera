@@ -181,6 +181,7 @@ struct OrganicClearanceField {
           center: pinned.collisionTransform.position,
           exclusionRadius: inradius,
           influenceRadius: inradius + max(maximumTrackableRadius, 1),
+          repeats: pinned.repeats,
         )
       }
     }
@@ -377,6 +378,7 @@ struct OrganicClearanceField {
     center: CGPoint,
     exclusionRadius: CGFloat,
     influenceRadius: CGFloat,
+    repeats: Bool = true,
   ) {
     let cx = Float(center.x)
     let cy = Float(center.y)
@@ -391,7 +393,7 @@ struct OrganicClearanceField {
     let minRow = Int(floor((cy - influence) * inverseCellHeight))
     let maxRow = Int(floor((cy + influence) * inverseCellHeight))
 
-    switch edgeBehavior {
+    switch repeats ? edgeBehavior : .finite {
     case .finite:
       let rStart = max(0, minRow)
       let rEnd = min(height - 1, maxRow)

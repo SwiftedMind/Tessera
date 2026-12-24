@@ -104,12 +104,23 @@ extension PatternMotion {
 }
 
 public extension TesseraSnapshot {
+  /// How often `motion` runs until this snapshot looks the way it did at the start.
+  ///
+  /// More than once when the pattern drifts across repeats that differ.
+  func loops(of motion: PatternMotion) -> Int {
+    let drift = motion.driftCycles
+    return max(1, drift.x == 0 ? 1 : repeats.x, drift.y == 0 ? 1 : repeats.y)
+  }
+
   /// Evaluates a kinetic frame of this snapshot at normalized time `t ∈ [0, 1)` (exact loop closure at `0` and `1`).
+  ///
+  /// The whole time spans ``loops(of:)`` runs of the motion.
   func at(time: Double, motion: PatternMotion) -> TesseraSnapshot {
     if case .still = motion { return self }
-    let t = time.isFinite ? (time - floor(time)) : 0
+    let loops = (time.isFinite ? (time - floor(time)) : 0) * Double(loops(of: motion))
+    let t = loops - floor(loops)
     var copy = self
-    let sz = size
+    let sz = tileSize
     guard sz.width > 0, sz.height > 0 else { return self }
 
     func applyMotion(to drawing: SnapshotLayerDrawing) -> SnapshotLayerDrawing {
@@ -117,16 +128,18 @@ public extension TesseraSnapshot {
       let twoPi = 2 * Double.pi
 
       func applyOne(_ m: PatternMotion, to p: inout SnapshotPlacementDescriptor, index: Int) {
-        let u = Double(p.position.x / sz.width)
-        let v = Double(p.position.y / sz.height)
+        // Every repeat moves alike, however its shapes are arranged.
+        let across = Double(p.position.x / sz.width), down = Double(p.position.y / sz.height)
+        let u = repeats.x > 1 ? across - floor(across) : across
+        let v = repeats.y > 1 ? down - floor(down) : down
         switch m {
         case .still:
           break
         case let .drift(cx, cy):
-          let dx = CGFloat(Double(cx) * t) * sz.width
-          let dy = CGFloat(Double(cy) * t) * sz.height
+          let dx = CGFloat(Double(cx) * loops) * sz.width
+          let dy = CGFloat(Double(cy) * loops) * sz.height
           let next = CGPoint(x: p.position.x + dx, y: p.position.y + dy)
-          p.position = wrapsPlacements ? ShapePlacementWrapping.wrappedPosition(next, in: sz) : next
+          p.position = wrapsPlacements ? ShapePlacementWrapping.wrappedPosition(next, in: size) : next
         case let .bloomWave(fx, fy):
           let phase = twoPi * (fx * u + fy * v - t)
           p.morphProgress = 0.5 + 0.5 * sin(phase)

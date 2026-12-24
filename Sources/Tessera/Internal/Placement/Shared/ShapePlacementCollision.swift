@@ -330,7 +330,7 @@ enum ShapePlacementCollision {
     let bufferedDistance = combinedRadius + pairMinimumSpacing
     let bufferedDistanceSquared = bufferedDistance * bufferedDistance
 
-    if edgeBehavior == .finite {
+    if edgeBehavior == .finite || !collider.repeats {
       let deltaX = candidatePosition.x - colliderPosition.x
       let deltaY = candidatePosition.y - colliderPosition.y
       let distanceSquared = deltaX * deltaX + deltaY * deltaY

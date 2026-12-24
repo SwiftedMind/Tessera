@@ -116,7 +116,11 @@ enum OrganicShapePlacementEngine {
     let estimatedCount = Int(constrainedArea / approximateSymbolArea * clampedDensity)
     let targetCount = min(max(0, estimatedCount), maximumCount)
     let copiesPerPlacement = orbit?.count ?? 1
-    let remainingCopyCount = min(max(0, targetCount - pinnedSymbolDescriptors.count), maximumCount)
+    // Shapes of the repeats next to this one take room, but not the place of a shape in it.
+    let pinnedCount = pinnedSymbolDescriptors.count { pin in
+      pin.repeats || CGRect(origin: .zero, size: size).contains(pin.position)
+    }
+    let remainingCopyCount = min(max(0, targetCount - pinnedCount), maximumCount)
     // Counts placement decisions. With symmetry, each one adds a full set, and at least one set stays visible.
     let remainingTargetCount = remainingCopyCount > 0 ? max(1, remainingCopyCount / copiesPerPlacement) : 0
 
@@ -177,6 +181,7 @@ enum OrganicShapePlacementEngine {
         polygons: CollisionMath.polygons(for: pinnedSymbol.collisionShape),
         boundingRadius: pinnedSymbol.collisionShape.boundingRadius(atScale: collisionTransform.scale),
         minimumSpacing: 0,
+        repeats: pinnedSymbol.repeats,
       )
     }
 
@@ -253,7 +258,7 @@ enum OrganicShapePlacementEngine {
       orbit != nil ||
       region != nil ||
       alphaMask != nil ||
-      fixedColliders.isEmpty == false
+      pinnedCount > 0
     var clearanceField: OrganicClearanceField? = if usesClearanceField, size.width > 0, size.height > 0 {
       OrganicClearanceField(
         tileSize: size,
@@ -1076,7 +1081,7 @@ enum OrganicShapePlacementEngine {
         for fixed in fixedColliders {
           var dx = pos.x - fixed.collisionTransform.position.x
           var dy = pos.y - fixed.collisionTransform.position.y
-          if edgeBehavior == .seamlessWrapping {
+          if edgeBehavior == .seamlessWrapping, fixed.repeats {
             if tileSize.width > 0 {
               dx -= (dx / tileSize.width).rounded() * tileSize.width
             }
@@ -1557,6 +1562,18 @@ enum OrganicShapePlacementEngine {
       let lowerBiasedUnit = pow(sampledUnit, 1 + progress * 2)
       return lowerBound + (upperBound - lowerBound) * lowerBiasedUnit
     }
+  }
+
+  /// The farthest a symbol can keep others from its center.
+  static func reach(of symbols: [PlacementSymbolDescriptor], configuration: PlacementModel.Organic)
+    -> (radius: CGFloat, spacing: CGFloat) {
+    let steering = configuration.steering
+    let scale = ShapePlacementSteering.maximumValue(for: steering.scaleMultiplier, defaultValue: 1)
+    let spacing = ShapePlacementSteering.maximumValue(for: steering.minimumSpacingMultiplier, defaultValue: 1)
+    return (
+      maximumBoundingRadius(for: symbols, maximumScaleMultiplier: CGFloat(max(0, scale))),
+      CGFloat(max(0, configuration.minimumSpacing) * max(0, spacing)),
+    )
   }
 
   private static func maximumBoundingRadius(

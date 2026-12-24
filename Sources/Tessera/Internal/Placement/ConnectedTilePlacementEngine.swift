@@ -26,6 +26,7 @@ enum ConnectedTilePlacementEngine {
     pinnedSymbolDescriptors _: [PinnedSymbolDescriptor],
     edgeBehavior: TesseraEdgeBehavior,
     configuration: PlacementModel.ConnectedTilePlacement,
+    fieldSize: CGSize? = nil,
     region: TesseraResolvedPolygonRegion? = nil,
     alphaMask: (any PlacementMask)? = nil,
   ) -> [PlacedSymbolDescriptor] {
@@ -64,13 +65,15 @@ enum ConnectedTilePlacementEngine {
     let cellH = size.height / CGFloat(rows)
     let scaleEval = ShapePlacementSteering.evaluator(
       for: configuration.steering.scaleMultiplier,
-      canvasSize: size,
+      canvasSize: fieldSize ?? size,
       defaultValue: 1,
+      repeats: fieldSize != nil,
     )
     let opacityEval = ShapePlacementSteering.evaluator(
       for: configuration.steering.opacityMultiplier,
-      canvasSize: size,
+      canvasSize: fieldSize ?? size,
       defaultValue: 1,
+      repeats: fieldSize != nil,
     )
     let maskContains = alphaMask.map { PlacementMaskContainment.containsFunction(for: $0) }
 
