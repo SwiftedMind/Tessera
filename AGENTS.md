@@ -15,7 +15,6 @@ These are the defaults and conventions that keep changes consistent and easy to 
 - **After code changes:** build the app to make sure it still compiles.
 - **After test changes:** run the relevant unit/UI tests (and the suite when appropriate).
 - **Text & localization:** use the repo’s SwiftUI localization approach (String Catalog with plain `Text` / `LocalizedStringKey`).
-- **Commits:** only commit when you’re explicitly asked to.
 
 ### Rendering invariants
 
