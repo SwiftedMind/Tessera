@@ -249,6 +249,17 @@ private extension TesseraRenderer {
     options: ExportOptions,
   ) throws -> URL {
     let pageSize = options.pageSize ?? snapshot.size
+    if let tile = options.tile, tile.width > 0, tile.height > 0 {
+      // SwiftUI lays out whole points. Draw past a fractional page and let the page trim the rest.
+      let drawnSize = CGSize(width: ceil(pageSize.width), height: ceil(pageSize.height))
+      return try renderPDF(
+        content: RepeatedSnapshotView(snapshot: snapshot, size: drawnSize, tile: tile),
+        pageSize: pageSize,
+        drawnSize: drawnSize,
+        sourceSize: pageSize,
+        options: options,
+      )
+    }
     return try renderPDF(
       content: TesseraSnapshotView(
         snapshot: snapshot,
@@ -264,6 +275,7 @@ private extension TesseraRenderer {
   func renderPDF(
     content: some View,
     pageSize: CGSize,
+    drawnSize: CGSize? = nil,
     sourceSize: CGSize,
     options: ExportOptions,
   ) throws -> URL {
@@ -273,6 +285,7 @@ private extension TesseraRenderer {
       fileExtension: "pdf",
     )
     var mediaBox = CGRect(origin: .zero, size: pageSize)
+    let drawnSize = drawnSize ?? pageSize
 
     guard
       let consumer = CGDataConsumer(url: destinationURL as CFURL),
@@ -284,10 +297,10 @@ private extension TesseraRenderer {
     let rendererContent = makeRendererContent(
       artwork: content,
       options: options,
-      pageSize: pageSize,
+      pageSize: drawnSize,
     )
     let renderer = ImageRenderer(content: rendererContent)
-    renderer.proposedSize = ProposedViewSize(pageSize)
+    renderer.proposedSize = ProposedViewSize(drawnSize)
     renderer.scale = options.render.resolvedScale(contentSize: sourceSize)
     renderer.isOpaque = options.render.isOpaque
     renderer.colorMode = options.render.colorMode
@@ -295,6 +308,8 @@ private extension TesseraRenderer {
     let rasterizationScale = options.render.resolvedScale(contentSize: sourceSize)
     renderer.render(rasterizationScale: rasterizationScale) { _, render in
       context.beginPDFPage(nil)
+      // Pages grow from the bottom. Keep the top edge in place.
+      context.translateBy(x: 0, y: pageSize.height - drawnSize.height)
       render(context)
       context.endPDFPage()
       context.closePDF()
@@ -325,6 +340,47 @@ private extension TesseraRenderer {
       return AnyView(content.environment(\.colorScheme, colorScheme))
     } else {
       return AnyView(content)
+    }
+  }
+}
+
+/// A page covered by a pattern.
+private struct RepeatedSnapshotView: View {
+  var snapshot: TesseraSnapshot
+  var size: CGSize
+  var tile: CGRect
+
+  /// A mask ends at its tile, so those designs can only repeat tile by tile.
+  private var hasMasks: Bool {
+    let model = snapshot.renderModel
+    return model.regionRendering == .clipped && (model.region.isPolygon || model.region.isAlphaMask)
+      || !model.mosaics.isEmpty
+      || ([model.baseDrawing] + model.additionalLayers.map(\.drawing)).contains(where: \.hasClippedPlacements)
+      || model.additionalLayers.contains { $0.clipMaskPath != nil }
+  }
+
+  var body: some View {
+    let scale = tile.width / snapshot.size.width
+    if !hasMasks, let composition = try? TesseraComposition(
+      snapshot: snapshot, size: size, scale: scale, origin: tile.origin, includePatternLayers: true,
+    ) {
+      TesseraCompositionView(composition)
+    } else {
+      let page = CGRect(
+        x: -tile.minX / scale, y: -tile.minY / scale, width: size.width / scale, height: size.height / scale,
+      )
+      let offsets = ShapePlacementWrapping.wrapOffsets(
+        for: snapshot.size, edgeBehavior: snapshot.renderModel.edgeBehavior, covering: page,
+      )
+      .filter { page.intersects(CGRect(origin: $0, size: snapshot.size)) }
+      ZStack(alignment: .topLeading) {
+        ForEach(offsets.indices, id: \.self) { index in
+          TesseraSnapshotView(snapshot: snapshot)
+            .scaleEffect(scale, anchor: .topLeading)
+            .offset(x: tile.minX + offsets[index].x * scale, y: tile.minY + offsets[index].y * scale)
+        }
+      }
+      .frame(width: size.width, height: size.height, alignment: .topLeading)
     }
   }
 }

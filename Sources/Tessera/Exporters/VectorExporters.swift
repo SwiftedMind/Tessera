@@ -53,8 +53,8 @@ public enum TesseraVectorExporter {
     public var pageSize: CGSize?
     /// The part of the page that shows artwork, such as the opening of a mat. Defaults to the whole page.
     public var artworkArea: CGRect?
-    /// Where each repeat of the pattern goes on the page. Defaults to once at the top left.
-    public var repeats: [CGRect]
+    /// Where one tile goes on the page. A seamless pattern repeats from there. Defaults to the top left.
+    public var tile: CGRect?
 
     public init(
       backgroundColor: VectorGraphic.RGBA? = nil,
@@ -62,14 +62,14 @@ public enum TesseraVectorExporter {
       marginPoints: CGFloat = 24,
       pageSize: CGSize? = nil,
       artworkArea: CGRect? = nil,
-      repeats: [CGRect] = [],
+      tile: CGRect? = nil,
     ) {
       self.backgroundColor = backgroundColor
       self.includeCropMarks = includeCropMarks
       self.marginPoints = max(0, marginPoints)
       self.pageSize = pageSize
       self.artworkArea = artworkArea
-      self.repeats = repeats
+      self.tile = tile
     }
   }
 
@@ -122,7 +122,19 @@ public enum TesseraVectorExporter {
     options: InkPlateOptions = .init(),
     colorScheme: ColorScheme = .light,
   ) throws -> URL {
-    guard let scene = VectorScene(snapshot, colorScheme: colorScheme), !scene.hasPictures else {
+    let artSize = options.pageSize ?? snapshot.size
+    let tile = options.tile ?? CGRect(origin: .zero, size: snapshot.size)
+    guard tile.width > 0, tile.height > 0, snapshot.size.width > 0, snapshot.size.height > 0 else {
+      throw RenderError.unsupportedVectorArtwork
+    }
+
+    // The page as the pattern sees it. Shapes are drawn whole across it, so no edges meet between repeats.
+    let toPattern = CGAffineTransform(
+      scaleX: snapshot.size.width / tile.width, y: snapshot.size.height / tile.height,
+    ).translatedBy(x: -tile.minX, y: -tile.minY)
+    let visible = options.pageSize == nil && options.tile == nil
+      ? nil : CGRect(origin: .zero, size: artSize).applying(toPattern)
+    guard let scene = VectorScene(snapshot, colorScheme: colorScheme, area: visible), !scene.hasPictures else {
       throw RenderError.unsupportedVectorArtwork
     }
 
@@ -130,40 +142,23 @@ public enum TesseraVectorExporter {
     let inks = scene.inks.filter { $0.role != .background && $0.hex != paper }
     guard !inks.isEmpty else { throw RenderError.unsupportedVectorArtwork }
 
-    let artSize = options.pageSize ?? snapshot.size
     let margin = options.includeCropMarks ? options.marginPoints : 0
     let trim = CGRect(origin: CGPoint(x: margin, y: margin), size: artSize)
     let page = CGSize(width: artSize.width + margin * 2, height: artSize.height + margin * 2)
-    let area = options.artworkArea ?? CGRect(origin: .zero, size: artSize)
-    let repeats = options.repeats.isEmpty ? [CGRect(origin: .zero, size: snapshot.size)] : options.repeats
-
-    // One page per plate at the pattern's size, stamped once per repeat below. Keeps posters small.
-    let tiles = NSMutableData()
-    guard let tileConsumer = CGDataConsumer(data: tiles) else { throw RenderError.failedToCreateDestination }
-
-    try writePDF(to: tileConsumer, pageSize: snapshot.size, pages: inks.map { ink in
-      let plate = scene.plate(for: ink)
-      return { plate.draw(in: $0) }
-    })
-    guard let provider = CGDataProvider(data: tiles), let plates = CGPDFDocument(provider),
-          let consumer = CGDataConsumer(url: destinationURL as CFURL) else {
+    let opening = (options.artworkArea ?? .infinite).intersection(CGRect(origin: .zero, size: artSize))
+    guard let consumer = CGDataConsumer(url: destinationURL as CFURL) else {
       throw RenderError.failedToCreateDestination
     }
 
     try writePDF(to: consumer, pageSize: page, pages: inks.enumerated().map { index, ink in
-      { context in
-        guard let tile = plates.page(at: index + 1) else { return }
-
+      let plate = scene.plate(for: ink), stamps = plate.stamps()
+      return { context in
         context.saveGState()
         context.translateBy(x: margin, y: margin)
-        context.clip(to: area.intersection(CGRect(origin: .zero, size: artSize)))
-        for frame in repeats {
-          context.saveGState()
-          context.translateBy(x: frame.minX, y: frame.maxY)
-          context.scaleBy(x: frame.width / snapshot.size.width, y: -frame.height / snapshot.size.height)
-          context.drawPDFPage(tile)
-          context.restoreGState()
-        }
+        context.clip(to: opening)
+        context.translateBy(x: tile.minX, y: tile.minY)
+        context.scaleBy(x: tile.width / snapshot.size.width, y: tile.height / snapshot.size.height)
+        plate.draw(in: context, stamps: stamps)
         context.restoreGState()
         if options.includeCropMarks, margin >= 18 {
           drawRegistrationMarks(in: context, around: trim)
@@ -251,10 +246,36 @@ extension VectorScene {
     return plate
   }
 
+  /// One page per motif. A PDF stores a page once and points to it from every copy, which keeps posters small.
+  func stamps() -> [Stamp?] {
+    motifs.map { motif in
+      guard case let .graphic(graphic) = motif else { return nil }
+
+      let bounds = graphic.inkBounds().insetBy(dx: -1, dy: -1), data = NSMutableData()
+      var box = CGRect(origin: .zero, size: bounds.size)
+      guard !bounds.isNull, !bounds.isInfinite, let consumer = CGDataConsumer(data: data),
+            let context = CGContext(consumer: consumer, mediaBox: &box, nil) else { return nil }
+
+      context.beginPDFPage(nil)
+      context.translateBy(x: -bounds.minX, y: bounds.maxY)
+      context.scaleBy(x: 1, y: -1)
+      graphic.draw(in: context)
+      context.endPDFPage()
+      context.closePDF()
+      return CGDataProvider(data: data).flatMap(CGPDFDocument.init)?.page(at: 1).map { Stamp(page: $0, bounds: bounds) }
+    }
+  }
+
+  struct Stamp {
+    let page: CGPDFPage
+    /// What the page shows, around the motif's center.
+    let bounds: CGRect
+  }
+
   /// Draws from the top left of a flipped context.
-  func draw(in context: CGContext) {
+  func draw(in context: CGContext, stamps: [Stamp?] = []) {
     context.saveGState()
-    context.clip(to: CGRect(origin: .zero, size: size))
+    context.clip(to: area)
     for layer in layers {
       context.saveGState()
       for clip in layer.clips {
@@ -266,14 +287,16 @@ extension VectorScene {
       context.setAlpha(layer.opacity)
       context.setBlendMode(layer.blendMode.cgBlendMode)
       if isLayer { context.beginTransparencyLayer(auxiliaryInfo: nil) }
-      for copy in layer.copies { draw(copy, in: context) }
+      for copy in layer.copies {
+        draw(copy, stamp: stamps.isEmpty ? nil : stamps[copy.motif], in: context)
+      }
       if isLayer { context.endTransparencyLayer() }
       context.restoreGState()
     }
     context.restoreGState()
   }
 
-  private func draw(_ copy: Copy, in context: CGContext) {
+  private func draw(_ copy: Copy, stamp: Stamp?, in context: CGContext) {
     context.saveGState()
     if let clip = copy.clip { context.clip(to: clip) }
     context.translateBy(x: copy.position.x, y: copy.position.y)
@@ -285,7 +308,13 @@ extension VectorScene {
     if isLayer { context.beginTransparencyLayer(auxiliaryInfo: nil) }
     switch motifs[copy.motif] {
     case let .graphic(graphic):
-      graphic.draw(in: context)
+      if let stamp {
+        context.translateBy(x: stamp.bounds.minX, y: stamp.bounds.maxY)
+        context.scaleBy(x: 1, y: -1)
+        context.drawPDFPage(stamp.page)
+      } else {
+        graphic.draw(in: context)
+      }
     case let .picture(image, size):
       context.scaleBy(x: 1, y: -1)
       context.draw(image, in: CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height))

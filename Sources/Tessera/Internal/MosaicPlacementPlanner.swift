@@ -1029,7 +1029,7 @@ private extension MosaicPlacementPlanner {
       let isMirrored = placement.scaleX * placement.scaleY < 0
       let path = localPath(for: leaf, isMirrored: isMirrored)
       for wrap in wrapOffsets {
-        var transform = CGAffineTransform(
+        let transform = CGAffineTransform(
           translationX: placement.position.x + offset.width + wrap.x,
           y: placement.position.y + offset.height + wrap.y,
         )

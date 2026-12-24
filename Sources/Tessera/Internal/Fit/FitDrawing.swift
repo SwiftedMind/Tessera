@@ -11,13 +11,14 @@ extension FitTile {
 }
 
 extension SnapshotFit {
-  /// A tile and where its shape is, for every copy that can reach into the tile.
+  /// A tile and where its shape is, for every copy that can reach into `area`, or into one repeat.
   func placedTiles(
     in model: SnapshotRenderModel,
     size: CGSize,
+    covering area: CGRect? = nil,
   ) -> [(tile: FitTile, entry: SnapshotRenderEntry, center: CGPoint)] {
-    let wraps = ShapePlacementWrapping.wrapOffsets(for: size, edgeBehavior: model.edgeBehavior)
-    let canvas = CGRect(origin: .zero, size: size)
+    let canvas = area ?? CGRect(origin: .zero, size: size)
+    let wraps = ShapePlacementWrapping.wrapOffsets(for: size, edgeBehavior: model.edgeBehavior, covering: canvas)
     return model.fitLayers.flatMap { layer, drawing, offset, _ in
       let tiles = tiles[layer] ?? [:]
       return drawing.entries.enumerated().flatMap { index, entry in
@@ -41,9 +42,10 @@ extension SnapshotFit {
   func copies(
     in model: SnapshotRenderModel,
     size: CGSize,
+    covering area: CGRect,
     motif: (VectorGraphic) -> Int,
   ) -> [VectorScene.Copy] {
-    placedTiles(in: model, size: size).map { tile, _, center in
+    placedTiles(in: model, size: size, covering: area).map { tile, _, center in
       let bounds = tile.pieces.reduce(CGRect.null) { $0.union($1.path.boundingRect) }
       let graphic = VectorGraphic(
         size: CGSize(

@@ -32,7 +32,9 @@ struct VectorExportTests {
     FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).pdf")
   }
 
-  private func pixels(of page: CGPDFPage, blendMode: CGBlendMode = .normal, onto base: [UInt8]? = nil) -> [UInt8] {
+  private func pixels(
+    of page: CGPDFPage, blendMode: CGBlendMode = .normal, onto base: [UInt8]? = nil, offset: CGFloat = 0,
+  ) -> [UInt8] {
     let width = Int(size.width), height = Int(size.height)
     var bytes = base ?? [UInt8](repeating: 255, count: width * height * 4)
     bytes.withUnsafeMutableBytes { buffer in
@@ -42,6 +44,7 @@ struct VectorExportTests {
       )!
       context.setBlendMode(blendMode)
       context.beginTransparencyLayer(auxiliaryInfo: nil)
+      context.translateBy(x: offset, y: 0)
       context.drawPDFPage(page)
       context.endTransparencyLayer()
     }
@@ -104,6 +107,41 @@ struct VectorExportTests {
     }
     let wrong = zip(pixels(of: artwork), print).count { abs(Int($0) - Int($1)) > 60 }
     #expect(Double(wrong) < Double(print.count) * 0.01)
+  }
+
+  @Test(arguments: [false, true])
+  func `Repeats meet without a line on a printed page`(isMasked: Bool) async throws {
+    // Bars reach past the tile and leave no paper between them. A cut between repeats would let the page show.
+    let bar = TesseraSymbol(allowedRotationRange: .zero ... .zero, collisionShape: .circle(center: .zero, radius: 20)) {
+      Rectangle().fill(.black).frame(width: 70, height: 70)
+    }
+    let layers = [PatternLayer(
+      symbols: [symbol(Circle().fill(.black))], placement: .grid(columns: 4, rows: 4, seed: 1),
+      interaction: .clipToPreviousLayer(),
+    )]
+    let pattern = Pattern(
+      symbols: [bar], placement: .grid(columns: 4, rows: 4, seed: 1), additionalLayers: isMasked ? layers : [],
+    )
+    let renderer = TesseraRenderer(pattern)
+    let snapshot = try await renderer.makeSnapshot(mode: .tile(size: size), seed: .fixed(1))
+    let tile = CGRect(x: -20.3, y: -11.7, width: 61.4, height: 61.4)
+    // Paper sizes are rarely whole points. Artwork must still reach every edge.
+    let page = CGSize(width: 200.4, height: 200.4)
+    let platesURL = temporaryURL()
+    var urls = [platesURL]
+    defer { urls.forEach { try? FileManager.default.removeItem(at: $0) } }
+    _ = try TesseraVectorExporter.exportInkPlatesPDF(
+      snapshot: snapshot, to: platesURL, options: .init(includeCropMarks: false, pageSize: page, tile: tile),
+    )
+    if !isMasked {
+      try urls.append(renderer.export(.pdf, snapshot: snapshot, options: .init(
+        directory: FileManager.default.temporaryDirectory, fileName: UUID().uuidString, pageSize: page, tile: tile,
+      )))
+    }
+    for url in urls {
+      let print = try pixels(of: #require(CGPDFDocument(url as CFURL)?.page(at: 1)), offset: -0.4)
+      #expect(stride(from: 0, to: print.count, by: 4).allSatisfy { print[$0] < 8 })
+    }
   }
 
   @Test

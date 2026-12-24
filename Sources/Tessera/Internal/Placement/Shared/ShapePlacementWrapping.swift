@@ -29,6 +29,19 @@ enum ShapePlacementWrapping {
     }
   }
 
+  /// Offsets for every repeat that can reach into `area`, measured from the first tile's top left.
+  static func wrapOffsets(for size: CGSize, edgeBehavior: TesseraEdgeBehavior, covering area: CGRect) -> [CGPoint] {
+    guard edgeBehavior == .seamlessWrapping, area != CGRect(origin: .zero, size: size) else {
+      return wrapOffsets(for: size, edgeBehavior: edgeBehavior)
+    }
+
+    let columns = Int(floor(area.minX / size.width)) - 1...Int(ceil(area.maxX / size.width))
+    let rows = Int(floor(area.minY / size.height)) - 1...Int(ceil(area.maxY / size.height))
+    return rows.flatMap { row in
+      columns.map { CGPoint(x: CGFloat($0) * size.width, y: CGFloat(row) * size.height) }
+    }
+  }
+
   /// Wraps a grid index into the `[0, modulus)` range.
   ///
   /// - Parameters:

@@ -82,6 +82,9 @@ public struct ExportOptions {
   public var colorScheme: ColorScheme?
   /// Optional PDF page size; ignored for PNG.
   public var pageSize: CGSize?
+  /// Where one tile goes on the PDF page, keeping its proportions. A seamless pattern repeats from there with every
+  /// shape drawn whole, so no line shows between repeats. Ignored for PNG.
+  public var tile: CGRect?
   /// Rendering options such as scale and color mode.
   public var render: RenderOptions
 
@@ -92,6 +95,7 @@ public struct ExportOptions {
     backgroundColor: Color? = nil,
     colorScheme: ColorScheme? = nil,
     pageSize: CGSize? = nil,
+    tile: CGRect? = nil,
     render: RenderOptions = .init(),
   ) {
     self.directory = directory
@@ -99,6 +103,7 @@ public struct ExportOptions {
     self.backgroundColor = backgroundColor
     self.colorScheme = colorScheme
     self.pageSize = pageSize
+    self.tile = tile
     self.render = render
   }
 }

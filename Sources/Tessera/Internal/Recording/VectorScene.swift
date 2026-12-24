@@ -47,6 +47,8 @@ struct VectorScene {
   }
 
   var size: CGSize
+  /// The part of the endless pattern to draw, measured from the first tile's top left. Usually just that tile.
+  var area: CGRect
   var motifs: [Motif]
   var layers: [Layer]
 
@@ -99,18 +101,36 @@ extension VectorScene {
   /// Records every motif in `snapshot`. Returns `nil` when the layout uses something vectors can't hold, such as a
   /// soft alpha mask, so callers can fall back to a rendered image instead of leaving part of the design out.
   ///
-  /// Pass `motion` to also keep copies that only swing into the tile while they move.
-  init?(_ snapshot: TesseraSnapshot, colorScheme: ColorScheme, motion: PatternMotion = .still) {
+  /// Pass `motion` to also keep copies that only swing into the tile while they move. Pass `area` to lay out every
+  /// repeat that shows there. Each copy stays whole, so nothing is cut where repeats meet.
+  init?(
+    _ snapshot: TesseraSnapshot, colorScheme: ColorScheme, motion: PatternMotion = .still, area: CGRect? = nil,
+  ) {
     let model = snapshot.renderModel
     guard snapshot.size.width > 0, snapshot.size.height > 0,
           !(model.region.isAlphaMask && model.regionRendering == .clipped) else { return nil }
 
+    let tile = CGRect(origin: .zero, size: snapshot.size)
+    let area = area ?? tile
     size = snapshot.size
+    self.area = area
     motifs = []
     layers = []
     let region = model.region.isPolygon && model.regionRendering == .clipped
       ? model.region.clipPath(in: snapshot.size)?.cgPath : nil
     var recorder = MotifRecorder(colorScheme: colorScheme)
+
+    // A clip covers one tile. It repeats along with the copies it cuts.
+    func repeated(_ clip: CGPath) -> CGPath {
+      guard area != tile else { return clip }
+
+      let result = CGMutablePath()
+      for offset in ShapePlacementWrapping
+        .wrapOffsets(for: snapshot.size, edgeBehavior: model.edgeBehavior, covering: area) {
+        result.addPath(clip, transform: CGAffineTransform(translationX: offset.x, y: offset.y))
+      }
+      return result
+    }
 
     func add(
       _ id: String,
@@ -123,18 +143,20 @@ extension VectorScene {
       guard opacity > 0,
             let copies = Self.copies(
               of: drawing, offset: offset, size: snapshot.size, edgeBehavior: model.edgeBehavior, motion: motion,
-              recorder: &recorder,
+              area: area, recorder: &recorder,
             ) else { return opacity <= 0 }
 
       if !copies.isEmpty {
-        layers.append(Layer(id: id, copies: copies, opacity: min(1, opacity), blendMode: blendMode, clips: clips))
+        layers.append(Layer(
+          id: id, copies: copies, opacity: min(1, opacity), blendMode: blendMode, clips: clips.map(repeated),
+        ))
       }
       return blendMode != .destinationOut
     }
 
     let regionClips = region.map { [$0] } ?? []
     if let fit = model.fit {
-      let copies = fit.copies(in: model, size: snapshot.size) { recorder.motif(for: $0, tint: nil) }
+      let copies = fit.copies(in: model, size: snapshot.size, covering: area) { recorder.motif(for: $0, tint: nil) }
       if !copies.isEmpty { layers.append(Layer(id: "fit", copies: copies, clips: regionClips)) }
     }
     guard add(
@@ -155,7 +177,8 @@ extension VectorScene {
       if mosaic.rendering.clipsToMask {
         guard let outline = Self.outline(of: mosaic.maskDefinition, in: snapshot.size) else { return nil }
 
-        clips.append(outline)
+        // Masks don't wrap around the tile.
+        clips.append(area == tile ? outline : outline.intersection(CGPath(rect: tile, transform: nil)))
       }
       guard add("mosaic-\(index + 1)", mosaic.drawing, offset: mosaic.offset, clips: clips) else { return nil }
     }
@@ -182,19 +205,19 @@ extension VectorScene {
     size: CGSize,
     edgeBehavior: TesseraEdgeBehavior,
     motion: PatternMotion,
+    area canvas: CGRect,
     recorder: inout MotifRecorder,
   ) -> [Copy]? {
     let shift = CGPoint(
       x: offset.width.truncatingRemainder(dividingBy: size.width),
       y: offset.height.truncatingRemainder(dividingBy: size.height),
     )
-    let wraps = ShapePlacementWrapping.wrapOffsets(for: size, edgeBehavior: edgeBehavior)
+    let wraps = ShapePlacementWrapping.wrapOffsets(for: size, edgeBehavior: edgeBehavior, covering: canvas)
     let symbols = drawing.symbols.reduce(into: [UUID: Symbol]()) { $0[$1.id] = $1 }
     let variants = drawing.variants
       .reduce(into: [SnapshotRenderSymbolKey: SnapshotLayerDrawing.ResolvedSymbolVariant]()) {
         $0[$1.id] = $1
       }
-    let canvas = CGRect(origin: .zero, size: size)
 
     // The entry's copy in the middle tile, without the layer's shift.
     func copy(of entry: SnapshotRenderEntry) -> Copy? {
