@@ -129,6 +129,9 @@ enum LatticeShapePlacementEngine {
     var placed: [PlacedSymbolDescriptor] = []
     placed.reserveCapacity(sites.count * symmetryCopies.count)
     var choiceSequenceState = ShapePlacementEngine.ChoiceSequenceState()
+    // Cells repeat one another, so a set holds a motif's copies in every cell that draws it at the same size.
+    struct SetKey: Hashable { var symbolID: UUID; var scale: Double }
+    var symmetrySets: [SetKey: Int] = [:]
 
     // 4. Populate each lattice site (and expand wallpaper symmetry copies).
     for (siteIndex, site) in sites.enumerated() {
@@ -201,9 +204,12 @@ enum LatticeShapePlacementEngine {
       )
       let baseSiteRotationRadians = site.baseRotationDegrees * Double.pi / 180 + ruleRotationRadians
 
+      let setKey = SetKey(symbolID: renderSymbol.id, scale: site.scaleMultiplier)
+      let symmetrySet = symmetrySets[setKey] ?? symmetrySets.count
+      symmetrySets[setKey] = symmetrySet
       var placedAnyCopyForSite = false
 
-      for copy in symmetryCopies {
+      for (copyIndex, copy) in symmetryCopies.enumerated() {
         diagnostics?.placementOuterAttempts += 1
 
         var position = CGPoint(
@@ -321,6 +327,13 @@ enum LatticeShapePlacementEngine {
             scaleY: scaleY,
             opacity: opacity,
             clipRect: nil,
+            symmetryCopy: symmetryCopies.count > 1
+              ? SymmetryCopy(
+                set: symmetrySet,
+                surroundings: siteIndex * symmetryCopies.count + copyIndex,
+                operation: copy.operation,
+              )
+              : nil,
             collisionShape: renderSymbol.collisionShape,
           ),
         )
@@ -331,7 +344,83 @@ enum LatticeShapePlacementEngine {
       }
     }
 
+    if symmetryCopies.count > 1, edgeBehavior == .seamlessWrapping {
+      let repeats = repeatingSites(sites.map(\.position), placed: placed, copiesPerSite: symmetryCopies.count, in: size)
+      for index in placed.indices {
+        guard let copy = placed[index].symmetryCopy else { continue }
+
+        let (site, operation) = copy.surroundings.quotientAndRemainder(dividingBy: symmetryCopies.count)
+        placed[index].symmetryCopy = SymmetryCopy(
+          set: copy.set,
+          surroundings: repeats[site] * symmetryCopies.count + operation,
+          operation: copy.operation,
+        )
+      }
+    }
     return placed
+  }
+
+  /// For each site, the first site that sees the same layout around it.
+  ///
+  /// Two sites match when shifting the whole tile from one to the other changes nothing. Symbol orders and rules decide
+  /// how far apart those are, so this compares what was placed.
+  private static func repeatingSites(
+    _ sites: [CGPoint],
+    placed: [ShapePlacementEngine.PlacedSymbolDescriptor],
+    copiesPerSite: Int,
+    in size: CGSize,
+  ) -> [Int] {
+    struct Look: Hashable { var symbolID: UUID; var rotation, scale: Int; var flipX, flipY: Bool }
+    struct Spot: Hashable { var x, y: Int }
+
+    var looks = Array(repeating: [Look](), count: sites.count)
+    for placement in placed {
+      guard let copy = placement.symmetryCopy else { continue }
+
+      looks[copy.surroundings / copiesPerSite].append(Look(
+        symbolID: placement.renderSymbolId,
+        rotation: Int((remainder(placement.rotationRadians, 2 * .pi) * 1000).rounded()),
+        scale: Int((placement.scale * 1000).rounded()),
+        flipX: placement.scaleX < 0,
+        flipY: placement.scaleY < 0,
+      ))
+    }
+    // Compare in tenths of a point, wrapped, with room for rounding either way.
+    func spots(_ point: CGPoint) -> [Spot] {
+      let columns = max(1, Int((size.width * 10).rounded())), rows = max(1, Int((size.height * 10).rounded()))
+      let x = Int((point.x * 10).rounded(.down)), y = Int((point.y * 10).rounded(.down))
+      return [(0, 0), (1, 0), (0, 1), (1, 1), (-1, 0), (0, -1), (-1, -1), (1, -1), (-1, 1)].map { dx, dy in
+        Spot(x: (((x + dx) % columns) + columns) % columns, y: (((y + dy) % rows) + rows) % rows)
+      }
+    }
+    var siteAt: [Spot: Int] = [:]
+    for (index, point) in sites.enumerated() { siteAt[spots(point)[0]] = index }
+
+    var first = Array(sites.indices)
+    func root(_ index: Int) -> Int {
+      var index = index
+      while first[index] != index { index = first[index] }
+      return index
+    }
+    for candidate in sites.indices.dropFirst() where root(candidate) != root(0) && looks[candidate] == looks[0] {
+      let shift = CGSize(width: sites[candidate].x - sites[0].x, height: sites[candidate].y - sites[0].y)
+      var targets: [Int] = []
+      targets.reserveCapacity(sites.count)
+      for (index, point) in sites.enumerated() {
+        let moved = CGPoint(x: point.x + shift.width, y: point.y + shift.height)
+        guard let target = spots(moved).lazy.compactMap({ siteAt[$0] }).first, looks[target] == looks[index]
+        else { break }
+
+        targets.append(target)
+      }
+      guard targets.count == sites.count else { continue }
+
+      for (index, target) in targets.enumerated() {
+        let a = root(index), b = root(target)
+        if a != b { first[max(a, b)] = min(a, b) }
+      }
+    }
+    return sites.indices.map(root)
   }
 
   // MARK: - Grid Resolution & Site Generation

@@ -48,6 +48,7 @@ struct SnapshotPlacementDescriptor: Hashable {
   var scaleY: CGFloat = 1
   var opacity: Double = 1
   var clipRect: CGRect?
+  var symmetryCopy: SymmetryCopy?
   var tint: Color.Resolved?
   /// Zero-based occurrence index among placements sharing `renderSymbolId` in this layer.
   var occurrenceIndex: Int = 0

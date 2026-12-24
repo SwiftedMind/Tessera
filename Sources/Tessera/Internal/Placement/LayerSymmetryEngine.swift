@@ -10,6 +10,8 @@ struct LayerSymmetryOrbit: Sendable {
   struct Copy {
     var position: CGPoint
     var operation: WallpaperOperation
+    /// See ``SymmetryCopy/surroundings``.
+    var surroundings: Int
   }
 
   let tileSize: CGSize
@@ -79,13 +81,14 @@ struct LayerSymmetryOrbit: Sendable {
           x: (CGFloat(column + columnStep) + 0.5) * cellSize.width,
           y: (CGFloat(row + rowStep) + 0.5) * cellSize.height,
         )
-        for (operation, offset) in zip(operations, offsets) {
+        for (index, (operation, offset)) in zip(operations, offsets).enumerated() {
           copies.append(Copy(
             position: ShapePlacementWrapping.wrappedPosition(
               CGPoint(x: center.x + offset.x, y: center.y + offset.y),
               in: tileSize,
             ),
             operation: operation,
+            surroundings: isExact ? 0 : index,
           ))
         }
       }
@@ -129,8 +132,10 @@ extension ShapePlacementEngine.PlacedSymbolDescriptor {
     collisionShape.flipped(horizontally: scaleX < 0, vertically: scaleY < 0)
   }
 
-  func copied(to copy: LayerSymmetryOrbit.Copy) -> Self {
+  /// - Parameter set: Number shared by all copies of one motif.
+  func copied(to copy: LayerSymmetryOrbit.Copy, set: Int) -> Self {
     var descriptor = self
+    descriptor.symmetryCopy = SymmetryCopy(set: set, surroundings: copy.surroundings, operation: copy.operation)
     descriptor.position = copy.position
     descriptor.rotationRadians = copy.operation.apply(toRotation: rotationRadians)
     if copy.operation.flipX { descriptor.scaleX.negate() }
@@ -184,10 +189,10 @@ enum LayerSymmetryEngine {
     var expanded: [ShapePlacementEngine.PlacedSymbolDescriptor] = []
     var colliders: [ShapePlacementEngine.PlacedCollider] = []
 
-    for placement in placements {
+    for (set, placement) in placements.enumerated() {
       if Task.isCancelled { return expanded }
 
-      let copies = orbit.copies(of: placement.position).map { placement.copied(to: $0) }
+      let copies = orbit.copies(of: placement.position).map { placement.copied(to: $0, set: set) }
       let copyColliders = copies.map { copy in
         let shape = copy.drawnCollisionShape
         return ShapePlacementEngine.PlacedCollider(

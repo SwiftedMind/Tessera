@@ -98,6 +98,95 @@ struct WallpaperGroupTests {
     }
   }
 
+  /// Moves one shape, carries the movement to its copies and looks for the group again.
+  @Test(arguments: WallpaperSymmetry.allCases.filter { $0 != .none }, [false, true])
+  func `Copies follow a moved shape without breaking the symmetry`(
+    symmetry: WallpaperSymmetry,
+    isTiling: Bool,
+  ) async throws {
+    let symbol = Symbol(collider: .shape(.circle(center: .zero, radius: 9))) { Circle().frame(width: 18, height: 18) }
+    let cell = symmetry.usesHoneycomb ? CGSize(width: 180 * 3.0.squareRoot(), height: 180) : CGSize(
+      width: 180,
+      height: 180,
+    )
+    let size = CGSize(width: cell.width * 2, height: cell.height * 2)
+    let pattern = isTiling
+      ? Pattern(symbols: [symbol], placement: .lattice(.init(
+        geometry: symmetry.usesHoneycomb ? .hexagonal : .square,
+        sizing: .count(columns: 2, rows: 2),
+        symmetry: symmetry,
+      )))
+      : Pattern(
+        symbols: [symbol],
+        placement: .organic(minimumSpacing: 30, density: 0.2),
+        symmetry: LayerSymmetry(group: symmetry, columns: 2, rows: 2),
+      )
+    let snapshot = try await TesseraRenderer(pattern).makeSnapshot(mode: .tile(size: size), seed: .fixed(4))
+    let sites = snapshot.originalBasePlacements
+    let first = try #require(sites.first?.symmetryCopy)
+
+    var edits: [Int: TesseraSnapshot.PlacementEdit] = [:]
+    for (index, site) in sites.enumerated() {
+      let copy = try #require(site.symmetryCopy)
+      guard copy.set == first.set else { continue }
+
+      let move = first.carry(CGVector(dx: 7.3, dy: -4.1), to: copy)
+      edits[index] = .init(
+        center: CGPoint(x: site.center.x + move.dx, y: site.center.y + move.dy),
+        rotation: .radians(copy.isMirrored(from: first) ? -0.4 : 0.4),
+      )
+    }
+    #expect(edits.count >= symmetry.operations(in: cell).count)
+
+    let placed = snapshot.editingBasePlacements(edits).renderModel.basePlacements.map { placement in
+      ShapePlacementEngine.PlacedSymbolDescriptor(
+        symbolId: placement.symbolId,
+        position: placement.position,
+        rotationRadians: placement.rotationRadians,
+        scale: placement.scale,
+        scaleX: placement.scaleX,
+        scaleY: placement.scaleY,
+        collisionShape: .circle(center: .zero, radius: 1),
+      )
+    }
+    #expect(DetectedGroup(placed, tileSize: size).name == Self.expectedNames[symmetry])
+  }
+
+  /// Copies that report equal surroundings must see the same shapes at the same distances.
+  @Test(arguments: [LatticeSymbolOrder.rowMajor, .diagonal, .shuffle])
+  func `Copies with equal surroundings have equal neighbors`(order: LatticeSymbolOrder) async throws {
+    let symbols = (0..<3).map { index in
+      Symbol(collider: .shape(.circle(center: .zero, radius: 5 + CGFloat(index)))) {
+        Circle().frame(width: 10, height: 10)
+      }
+    }
+    let pattern = Pattern(symbols: symbols, placement: .lattice(.init(
+      sizing: .count(columns: 6, rows: 6),
+      symmetry: .kaleidoscope4,
+      symbolOrder: order,
+      seed: 3,
+    )))
+    let size = CGSize(width: 600, height: 600)
+    let sites = try await TesseraRenderer(pattern).makeSnapshot(mode: .tile(size: size), seed: .fixed(4))
+      .originalBasePlacements
+    let distances = sites.map { site in
+      sites.map { other in
+        let x = remainder(other.center.x - site.center.x, size.width)
+        let y = remainder(other.center.y - site.center.y, size.height)
+        return Int((hypot(x, y) * 10 + other.radius * 100_000).rounded())
+      }.sorted()
+    }
+    var seen: [Int: [Int]] = [:]
+    for (index, site) in sites.enumerated() {
+      let surroundings = try #require(site.symmetryCopy?.surroundings)
+      if let expected = seen[surroundings] {
+        #expect(zip(expected, distances[index]).allSatisfy { abs($0 - $1) <= 1 })
+      }
+      seen[surroundings] = distances[index]
+    }
+    #expect(order == .shuffle ? seen.count > 24 : seen.count == 24)
+  }
+
   private static let lopsidedOutline = [
     CGPoint(x: -20, y: -8), CGPoint(x: 20, y: -14), CGPoint(x: 6, y: 16), CGPoint(x: -14, y: 10),
   ]

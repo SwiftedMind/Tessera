@@ -17,6 +17,8 @@ public extension TesseraSnapshot {
     public let scale: CGFloat
     /// Area of the scaled collider. Multiple parts may overlap.
     public let area: CGFloat
+    /// Which copy of its motif this is, or `nil` in a layout without symmetry. A duplicate keeps its donor's value.
+    public let symmetryCopy: SymmetryCopy?
     public let isEditable: Bool
   }
 
@@ -75,6 +77,7 @@ public extension TesseraSnapshot {
                            center: placement.position,
                            displayedCenter: dispPos, radius: radius,
                            angle: placement.rotationRadians, scale: placement.scale, area: area,
+                           symmetryCopy: placement.symmetryCopy,
                            isEditable: placement.clipRect == nil && placement.opacity > 0 && radius > 0)
     }
   }

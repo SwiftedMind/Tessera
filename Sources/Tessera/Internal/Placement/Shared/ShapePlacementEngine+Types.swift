@@ -102,6 +102,8 @@ extension ShapePlacementEngine {
     var opacity: Double = 1
     /// Optional render-time clip rectangle in tile coordinates.
     var clipRect: CGRect?
+    /// The set of symmetric copies this placement belongs to.
+    var symmetryCopy: SymmetryCopy?
     /// The collision shape used for overlap testing.
     var collisionShape: CollisionShape
 

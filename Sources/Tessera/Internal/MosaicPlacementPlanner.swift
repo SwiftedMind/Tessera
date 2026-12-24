@@ -635,6 +635,7 @@ private extension MosaicPlacementPlanner {
         scaleY: descriptor.scaleY,
         opacity: descriptor.opacity,
         clipRect: descriptor.clipRect,
+        symmetryCopy: descriptor.symmetryCopy,
         occurrenceIndex: occurrenceIndex,
         isGridCell: isGrid,
         instanceSeed: instanceSeed,

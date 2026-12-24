@@ -752,11 +752,11 @@ enum OrganicShapePlacementEngine {
 
     if let orbit {
       // Relaxation moves symbols one by one, which would pull the sets apart.
-      return placedDescriptors.flatMap { placement in
+      return placedDescriptors.enumerated().flatMap { set, placement in
         orbit.copies(of: placement.position).filter { copy in
           (region?.contains(copy.position) ?? true) && (maskContains?(copy.position) ?? true)
         }
-        .map { placement.copied(to: $0) }
+        .map { placement.copied(to: $0, set: set) }
       }
     }
 
