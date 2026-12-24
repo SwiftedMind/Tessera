@@ -1,0 +1,9 @@
+schemaVersion: 1
+
+sessionDefaultsProfiles:
+  iphone-simulator:
+    workspacePath: ./Tessera.xcworkspace
+    scheme: ExampleApp
+    simulatorName: iPhone 18 Pro
+    useLatestOS: true
+    derivedDataPath: ./.xcode-deriveddata/ios

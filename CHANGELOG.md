@@ -1,5 +1,8 @@
 ## [Unreleased]
 
+### Development
+- Build the Mac library and iOS demo with MobileBuildMCP. The demo uses the iPhone simulator profile.
+
 ### Added
 - **Fit.** `Pattern.fit` grows the space around every shape into a tile, from a loose outline to shapes that interlock completely. Choose cut paper, spreading ink, stained glass, echoing outlines, or a dot screen or lines between the shapes. It works with every placement and symmetry, keeps an even gap, leaves the artwork as drawn and follows edits, compositions and vector exports. Where Make Room moves shapes, tiles grow again and close around the cleared area. `refitted(_:)` changes tiles without placing shapes again, fast enough for a slider.
 - Limit scale and rotation fields to selected leaf symbols in organic, grid and lattice placements.

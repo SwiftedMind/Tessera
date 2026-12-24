@@ -1,31 +1,28 @@
-// Project tasks configuration. See https://zed.dev/docs/tasks for documentation.
-//
-// Example:
 [
   {
-    "label": "Build: My Mac",
-    "command": "flowdeck build -w 'Tessera.xcworkspace' -s 'ExampleApp' -D 'My Mac' -d '.xcode-deriveddata/macos'",
+    "label": "Build: Mac SDK",
+    "command": "mobilebuildmcp macos build --workspace-path Tessera.xcworkspace --scheme Tessera --derived-data-path .xcode-deriveddata/macos",
     "allow_concurrent_runs": false,
     "reveal": "no_focus",
     "hide": "never"
   },
   {
-    "label": "Build: Physical iPad",
-    "command": "flowdeck build -w 'Tessera.xcworkspace' -s 'ExampleApp' -D 'iPad' -d '.xcode-deriveddata/ipad'",
+    "label": "Build: iOS Device",
+    "command": "mobilebuildmcp device build --workspace-path Tessera.xcworkspace --scheme ExampleApp --derived-data-path .xcode-deriveddata/ipad",
     "allow_concurrent_runs": false,
     "reveal": "no_focus",
     "hide": "never"
   },
   {
-    "label": "Run: My Mac",
-    "command": "flowdeck run -w 'Tessera.xcworkspace' -s 'ExampleApp' -D 'My Mac' -d '.xcode-deriveddata/macos'",
+    "label": "Run: iPhone Simulator",
+    "command": "mobilebuildmcp simulator build-and-run --profile iphone-simulator",
     "allow_concurrent_runs": false,
     "reveal": "no_focus",
     "hide": "never"
   },
   {
     "label": "Run: Physical iPad",
-    "command": "flowdeck run -w 'Tessera.xcworkspace' -s 'ExampleApp' -D 'iPad' -d '.xcode-deriveddata/ipad'",
+    "command": "mobilebuildmcp device build-and-run --workspace-path Tessera.xcworkspace --scheme ExampleApp --device-id \"${IPAD_DEVICE_ID:?Set IPAD_DEVICE_ID from mobilebuildmcp device list}\" --derived-data-path .xcode-deriveddata/ipad",
     "allow_concurrent_runs": false,
     "reveal": "no_focus",
     "hide": "never"
