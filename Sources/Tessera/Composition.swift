@@ -94,6 +94,8 @@ public struct TesseraComposition: Sendable {
   let pitch: CGFloat
   var drawsBorder = false
   var variants: [SnapshotRenderSymbolKey: TesseraArtwork] = [:]
+  /// This layer's tiles, by back-to-front position.
+  private(set) var tiles: [Int: FitTile] = [:]
 
   @MainActor func resolvingArtwork() -> Self {
     let drawing = snapshot.renderModel.baseDrawing
@@ -149,12 +151,14 @@ public struct TesseraComposition: Sendable {
     self.origin = origin
     self.effect = effect
     additionalLayerEffect = effect
+    tiles = model.fit?.tiles[.base] ?? [:]
   }
 }
 
 /// Displays the exact logical output frame used by composition export.
 /// Fit the resulting view to the preview after layout to keep content coordinates unchanged.
 public struct TesseraCompositionView: View {
+  @State private var geometry = LayerGeometry()
   public let composition: TesseraComposition
   public let rendersAsynchronously: Bool
 
@@ -167,16 +171,29 @@ public struct TesseraCompositionView: View {
     let model = composition.snapshot.renderModel
     let borderLayer = composition.boundary?.outline != nil && !composition.drawsBorder ?
       model.additionalLayers.first(where: { $0.drawing.border != nil })?.id : nil
-    CompositionLayer(composition: composition, rendersAsynchronously: rendersAsynchronously)
+    CompositionLayer(composition: composition, rendersAsynchronously: rendersAsynchronously, geometry: geometry[.base])
       .blendMode(model.baseBlendMode.swiftUIBlendMode)
+      .background {
+        if let fit = model.fit {
+          CompositionFitCanvasView(
+            composition: composition, fit: fit, rendersAsynchronously: rendersAsynchronously, geometry: geometry,
+          )
+        }
+      }
       .overlay {
         if composition.includesPatternLayers {
           ZStack {
             ForEach(model.additionalLayers) { layer in
               CompositionLayer(
                 composition: composition
-                  .layer(layer.drawing, offset: layer.offset, drawsBorder: layer.id == borderLayer),
+                  .layer(
+                    .additional(layer.id),
+                    layer.drawing,
+                    offset: layer.offset,
+                    drawsBorder: layer.id == borderLayer,
+                  ),
                 rendersAsynchronously: rendersAsynchronously,
+                geometry: geometry[.additional(layer.id)],
                 clipMaskPath: layer.clipMaskPath,
               )
               .opacity(layer.opacity)
@@ -191,8 +208,9 @@ public struct TesseraCompositionView: View {
           ZStack {
             ForEach(model.mosaics) { mosaic in
               CompositionLayer(
-                composition: composition.layer(mosaic.drawing, offset: mosaic.offset),
+                composition: composition.layer(.mosaic(mosaic.id), mosaic.drawing, offset: mosaic.offset),
                 rendersAsynchronously: rendersAsynchronously,
+                geometry: geometry[.mosaic(mosaic.id)],
               )
             }
           }
@@ -201,26 +219,49 @@ public struct TesseraCompositionView: View {
       .overlay {
         if let pins = model.pinOverlay {
           CompositionLayer(
-            composition: composition.layer(pins, offset: .zero),
+            composition: composition.layer(.pins, pins, offset: .zero),
             rendersAsynchronously: rendersAsynchronously,
+            geometry: geometry[.pins],
           )
         }
       }
   }
 }
 
-private extension TesseraComposition {
-  func layer(_ drawing: SnapshotLayerDrawing, offset: CGSize, drawsBorder: Bool = false) -> Self {
+/// Keeps one solved layout per layer, shared by its artwork and its tiles so both always move together.
+@MainActor
+final class LayerGeometry {
+  /// The latest tiles that grew around moved shapes.
+  let regrowth = FitRegrowth()
+  private var caches: [SnapshotFit.Layer: TesseraComposition.GeometryCache] = [:]
+
+  subscript(layer: SnapshotFit.Layer) -> TesseraComposition.GeometryCache {
+    if let cache = caches[layer] { return cache }
+
+    let cache = TesseraComposition.GeometryCache()
+    caches[layer] = cache
+    return cache
+  }
+}
+
+extension TesseraComposition {
+  func layer(
+    _ layer: SnapshotFit.Layer,
+    _ drawing: SnapshotLayerDrawing,
+    offset: CGSize,
+    drawsBorder: Bool = false,
+  ) -> Self {
     var source = snapshot
     source.renderModel.baseDrawing = drawing
     source.renderModel.baseOffset = offset
     source.renderModel.additionalLayers = []
-    var layer = Self(layerOf: self, snapshot: source)
-    layer.drawsBorder = drawsBorder
-    return layer
+    var composition = Self(layerOf: self, snapshot: source)
+    composition.drawsBorder = drawsBorder
+    composition.tiles = snapshot.renderModel.fit?.tiles[layer] ?? [:]
+    return composition
   }
 
-  init(layerOf parent: Self, snapshot: TesseraSnapshot) {
+  private init(layerOf parent: Self, snapshot: TesseraSnapshot) {
     self.snapshot = snapshot
     size = parent.size
     scale = parent.scale
@@ -235,9 +276,9 @@ private extension TesseraComposition {
 }
 
 private struct CompositionLayer: View {
-  @State private var geometry = TesseraComposition.GeometryCache()
   let composition: TesseraComposition
   let rendersAsynchronously: Bool
+  let geometry: TesseraComposition.GeometryCache
   var clipMaskPath: CGPath?
 
   var body: some View {

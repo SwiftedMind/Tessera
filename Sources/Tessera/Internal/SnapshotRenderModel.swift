@@ -71,7 +71,7 @@ struct SnapshotPlacementDescriptor: Hashable {
 /// One resolved composable pattern layer rendered alongside the base layer.
 struct SnapshotPatternLayer: Identifiable, @unchecked Sendable {
   var id: UUID
-  let drawing: SnapshotLayerDrawing
+  var drawing: SnapshotLayerDrawing
   var symbols: [Symbol] { drawing.sourceSymbols }
   var placements: [SnapshotPlacementDescriptor] { drawing.placements }
   var offset: CGSize
@@ -80,6 +80,8 @@ struct SnapshotPatternLayer: Identifiable, @unchecked Sendable {
   var blendMode: TesseraBlendMode = .normal
   /// Optional combined silhouette clip path when `interaction == .clipToPreviousLayer`.
   var clipMaskPath: CGPath?
+  /// Whether placements sit on shapes of earlier layers, as with `.attachToAnchors`.
+  var isAttachedToShapes = false
 }
 
 /// One resolved mosaic render layer inside a snapshot.
@@ -122,6 +124,8 @@ struct SnapshotRenderModel {
   var additionalLayers: [SnapshotPatternLayer] = []
   var mosaics: [SnapshotMosaicLayer]
   let pinOverlay: SnapshotLayerDrawing?
+  /// Tiles below all layers, when the pattern uses `PatternFit`.
+  var fit: SnapshotFit?
   var resolvedRegion: TesseraResolvedPolygonRegion?
   var resolvedGlobalAlphaMask: TesseraAlphaMask?
   var performanceDiagnostics: SnapshotPerformanceDiagnostics

@@ -158,16 +158,9 @@ public extension TesseraSnapshot {
     }
 
     copy.renderModel.baseDrawing = applyMotion(to: copy.renderModel.baseDrawing)
-    copy.renderModel.additionalLayers = copy.renderModel.additionalLayers.map { layer in
-      SnapshotPatternLayer(
-        id: layer.id,
-        drawing: applyMotion(to: layer.drawing),
-        offset: layer.offset,
-        opacity: layer.opacity,
-        zIndex: layer.zIndex,
-        blendMode: layer.blendMode,
-        clipMaskPath: layer.clipMaskPath,
-      )
+    for index in copy.renderModel.additionalLayers.indices {
+      copy.renderModel.additionalLayers[index]
+        .drawing = applyMotion(to: copy.renderModel.additionalLayers[index].drawing)
     }
     return copy
   }
@@ -265,19 +258,9 @@ public struct TesseraSnapshotTransition: Sendable {
       let id = result.renderModel.additionalLayers[idx].id
       guard let routes = layerRoutes[id] else { continue }
 
-      var drawing = result.renderModel.additionalLayers[idx].drawing
-      apply(routes, to: &drawing)
-      let old = result.renderModel.additionalLayers[idx]
-      result.renderModel.additionalLayers[idx] = SnapshotPatternLayer(
-        id: old.id,
-        drawing: drawing,
-        offset: old.offset,
-        opacity: old.opacity,
-        zIndex: old.zIndex,
-        blendMode: old.blendMode,
-        clipMaskPath: old.clipMaskPath,
-      )
+      apply(routes, to: &result.renderModel.additionalLayers[idx].drawing)
     }
+    result.updateFit()
     return result
   }
 

@@ -177,13 +177,26 @@ struct SnapshotStaticCanvasView: View {
         }
       }
 
+    let artwork = layered.background {
+      if let fit = renderModel.fit {
+        SnapshotFitCanvasView(
+          fit: fit,
+          model: renderModel,
+          size: snapshot.size,
+          clipPath: clipPath,
+          rendersAsynchronously: rendersAsynchronously,
+          symbolEmphasis: symbolEmphasis,
+        )
+      }
+    }
+
     Group {
       if let globalAlphaMaskView {
-        layered.mask {
+        artwork.mask {
           globalAlphaMaskView
         }
       } else {
-        layered
+        artwork
       }
     }
     .frame(width: snapshot.size.width, height: snapshot.size.height)
@@ -531,6 +544,8 @@ struct SnapshotLayerDrawing {
   let accents: Set<UUID>
   let pitch: CGFloat
   let hasClippedPlacements: Bool
+  /// How many placements in a row belong to one symmetric set.
+  let copiesPerSet: Int
   /// Grid repeats continue in reading order across tile boundaries. Keep each source at its
   /// existing depth, including pins interleaved with generated content.
   let gridBands: [Int]
@@ -588,8 +603,14 @@ struct SnapshotLayerDrawing {
     return copies
   }
 
-  init(symbols source: [Symbol], placements: [SnapshotPlacementDescriptor], pins: [PinnedSymbol] = []) {
+  init(
+    symbols source: [Symbol],
+    placements: [SnapshotPlacementDescriptor],
+    pins: [PinnedSymbol] = [],
+    copiesPerSet: Int = 1,
+  ) {
     sourceSymbols = source
+    self.copiesPerSet = max(1, copiesPerSet)
     let symbols = source.uniqueRenderableLeafSymbols
     self.symbols = symbols
     let ids = Set(placements.map(\.renderSymbolId))
@@ -638,6 +659,20 @@ struct SnapshotLayerDrawing {
     var id: SnapshotRenderSymbolKey {
       .generatedVariant(symbol.id, bucket)
     }
+  }
+
+  /// The artwork an entry draws, including the variant of a symbol that changes across placements.
+  func key(for entry: SnapshotRenderEntry) -> SnapshotRenderSymbolKey {
+    guard case let .generated(placement, _) = entry, let count = variantCounts[placement.renderSymbolId] else {
+      return entry.symbolKey
+    }
+
+    return .generatedVariant(placement.renderSymbolId, Self.variantBucket(for: placement, variantCount: count))
+  }
+
+  /// Whether a symbol is an unbroken background rather than a shape of its own.
+  func isField(_ symbolID: UUID) -> Bool {
+    if case .field = artwork[symbolID] { true } else { false }
   }
 
   static func variantBucket(for placement: SnapshotPlacementDescriptor, variantCount: Int) -> Int {
@@ -715,7 +750,6 @@ struct SnapshotPlacementCanvasView: View {
     let pinnedSymbols = drawing.pinnedSymbols
     let orderedRenderEntries = drawing.entries
     let resolvedInstanceVariants = drawing.variants
-    let instanceAwareVariantCountBySymbolID = drawing.variantCounts
     let overlayShapesBySymbolID: [UUID: CollisionOverlayShape] = showsCollisionShapes
       ? symbols.reduce(into: [:]) { cache, symbol in
         cache[symbol.id] = CollisionOverlayShape(collisionShape: symbol.collisionShape)
@@ -779,34 +813,20 @@ struct SnapshotPlacementCanvasView: View {
         }
       }
 
-      func resolvedKey(_ entry: SnapshotRenderEntry) -> SnapshotRenderSymbolKey {
-        guard case let .generated(placement, _) = entry,
-              let count = instanceAwareVariantCountBySymbolID[placement.renderSymbolId] else {
-          return entry.symbolKey
-        }
-
-        return .generatedVariant(
-          placement.renderSymbolId,
-          SnapshotLayerDrawing.variantBucket(for: placement, variantCount: count),
-        )
-      }
-
       if let composition {
         composition.draw(
           in: context,
-          entries: orderedRenderEntries,
-          gridBands: drawing.gridBands,
           cache: compositionGeometry,
           asynchronous: rendersAsynchronously,
         ) { entry in
-          resolvedSymbolsByKey[resolvedKey(entry)]
+          resolvedSymbolsByKey[drawing.key(for: entry)]
         }
         return
       }
 
       let copies = drawing.gridCopies(offsets: offsets, visibleBounds: { entry in
         guard case let .generated(p, _) = entry,
-              let symbol = resolvedSymbolsByKey[resolvedKey(entry)] else { return .null }
+              let symbol = resolvedSymbolsByKey[drawing.key(for: entry)] else { return .null }
 
         let radius = hypot(symbol.size.width, symbol.size.height) * 0.5 * abs(p.scale) * max(
           abs(p.scaleX),
@@ -825,7 +845,7 @@ struct SnapshotPlacementCanvasView: View {
         switch entry {
         case let .generated(placedSymbol, _):
           let vectorSym = vectorSymbolsByID[placedSymbol.renderSymbolId]
-          let resolvedSymbolKey = resolvedKey(entry)
+          let resolvedSymbolKey = drawing.key(for: entry)
           let resolvedSymbol = vectorSym == nil ? resolvedSymbolsByKey[resolvedSymbolKey] : nil
           guard vectorSym != nil || resolvedSymbol != nil else { continue }
 

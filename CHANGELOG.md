@@ -1,6 +1,7 @@
 ## [Unreleased]
 
 ### Added
+- **Fit.** `Pattern.fit` grows the space around every shape into a tile, from a loose outline to shapes that interlock completely. Choose cut paper, spreading ink, stained glass or echoing outlines. It works with every placement and symmetry, keeps an even gap, leaves the artwork as drawn and follows edits, compositions and vector exports. Where Make Room moves shapes, tiles grow again and close around the cleared area. `refitted(_:)` changes tiles without placing shapes again, fast enough for a slider.
 - Limit scale and rotation fields to selected leaf symbols in organic, grid and lattice placements.
 - **Individual placements.** Read the original position, collider area and displayed center of a generated shape. Move, scale, turn, tint, copy and replace individual placements across repeats, compositions and exports.
 - **Stable weighted choices.** Opt in to independent scores at each site so changing one weight keeps the other shapes in the same relative order.

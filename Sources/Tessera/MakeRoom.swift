@@ -199,6 +199,36 @@ extension TesseraComposition.Effect {
   }
 }
 
+extension TesseraComposition.Effect.RoomKey {
+  /// The area that stays clear of tiles, and nothing where shapes only fade in place.
+  var opening: (bounds: CGRect, distance: (CGPoint) -> CGFloat)? {
+    var openings: [(bounds: CGRect, distance: (CGPoint) -> CGFloat)] = fields.map { field in
+      let margin = field.reach * Self.openingMargin
+      return (field.openBounds.insetBy(dx: -margin, dy: -margin), { field.opening($0) - margin })
+    }
+    for region in sdfRegions {
+      if case .veil = region.behavior { continue }
+      guard let bounds = region.boundary.boundingBox else { continue }
+
+      let extra = min(1, max(0, region.amount - 1))
+      let margin = region.reach * ((1 + 0.5 * extra) * extra * 0.22 + Self.openingMargin)
+      let closing = (1 - min(1, region.amount)) * min(bounds.width, bounds.height) / 2
+      openings.append((
+        bounds.insetBy(dx: -margin, dy: -margin), { region.boundary.distance(at: $0) - margin + closing },
+      ))
+    }
+    guard let first = openings.first else { return nil }
+
+    return (
+      openings.dropFirst().reduce(first.bounds) { $0.union($1.bounds) },
+      { point in openings.reduce(.infinity) { min($0, $1.distance(point)) } },
+    )
+  }
+
+  /// Tiles end this share of the reach before the area, so lettering that fills it never touches them.
+  private static let openingMargin: CGFloat = 0.12
+}
+
 /// Cached, neighbor-aware, directional-footprint solver for arbitrary `BoundarySDF` regions.
 private struct SDFRoomSolver: Sendable {
   let regions: [SDFRoomRegion]
@@ -534,6 +564,13 @@ struct RoomField: Equatable, Sendable {
     var center: CGPoint
     var turn: CGFloat = 0
     var fit: CGFloat = 1
+  }
+
+  var openBounds: CGRect { area.insetBy(dx: -clearance, dy: -clearance) }
+
+  /// Distance to the edge of the area that is clear, which opens from its middle as the amount grows.
+  func opening(_ point: CGPoint) -> CGFloat {
+    sample(point).gap + (1 - strength) * min(area.width, area.height) / 2
   }
 
   func adjustments(

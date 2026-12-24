@@ -73,7 +73,7 @@ struct MosaicPlacementPlanner {
     )
     // Pins share the base draw order for a single layer. Otherwise they sit above every layer.
     let separatePins = !inputs.pinnedSymbols.isEmpty && (!additionalLayers.isEmpty || !mosaicPlacements.layers.isEmpty)
-    return TesseraSnapshot(
+    let snapshot = TesseraSnapshot(
       mode: inputs.mode,
       size: inputs.resolvedSize,
       fingerprint: fingerprint,
@@ -86,6 +86,7 @@ struct MosaicPlacementPlanner {
           symbols: basePlacement.symbols,
           placements: basePlacement.placements,
           pins: separatePins ? [] : inputs.pinnedSymbols,
+          copiesPerSet: copiesPerSet(placement: inputs.pattern.placement, symmetry: inputs.pattern.symmetry),
         ),
         baseOffset: inputs.pattern.offset,
         baseBlendMode: inputs.pattern.blendMode,
@@ -101,6 +102,7 @@ struct MosaicPlacementPlanner {
         ),
       ),
     )
+    return try await snapshot.applyingFit(inputs.pattern.fit)
   }
 
   /// Re-plans additional layers against the edited base placements in `snapshot` (including manual moves,
@@ -151,7 +153,7 @@ struct MosaicPlacementPlanner {
     )
     var updated = snapshot
     updated.renderModel.additionalLayers = rebuiltLayers
-    return updated
+    return try await updated.applyingFit(inputs.pattern.fit)
   }
 }
 
@@ -687,7 +689,7 @@ private extension MosaicPlacementPlanner {
     rawPlacements: [ShapePlacementEngine.PlacedSymbolDescriptor],
     diagnostics: SnapshotPerformanceDiagnostics.Layer,
   ) {
-    let seededPlacement = apply(seed: inputs.resolvedSeed, to: inputs.pattern.placement)
+    let seededPlacement = apply(seed: inputs.resolvedSeed, to: reservingFitGap(inputs.pattern.placement))
     let resolved = TesseraPlacementResolver.resolve(
       symbols: inputs.pattern.symbols,
       placement: seededPlacement,
@@ -778,7 +780,7 @@ private extension MosaicPlacementPlanner {
     for layer in inputs.pattern.additionalLayers {
       try Task.checkCancellation()
       let fallbackSeed = derivedLayerSeed(baseSeed: inputs.resolvedSeed, layerID: layer.id)
-      let seededPlacement = applyFallbackSeed(fallbackSeed, to: layer.placement)
+      let seededPlacement = applyFallbackSeed(fallbackSeed, to: reservingFitGap(layer.placement))
       let resolved = TesseraPlacementResolver.resolve(
         symbols: layer.symbols,
         placement: seededPlacement,
@@ -870,17 +872,28 @@ private extension MosaicPlacementPlanner {
       resolvedLayers.append(
         SnapshotPatternLayer(
           id: layer.id,
-          drawing: SnapshotLayerDrawing(symbols: resolved.symbols, placements: normalizedPlacements),
+          drawing: SnapshotLayerDrawing(
+            symbols: resolved.symbols,
+            placements: normalizedPlacements,
+            copiesPerSet: copiesPerSet(placement: layer.placement, symmetry: layer.symmetry),
+          ),
           offset: layer.offset,
           opacity: layer.opacity,
           zIndex: layer.zIndex,
           blendMode: layer.blendMode,
           clipMaskPath: clipMaskPath,
+          isAttachedToShapes: { if case .attachToAnchors = layer.interaction { true } else { false } }(),
         ),
       )
     }
 
     return resolvedLayers
+  }
+
+  /// How many placements in a row a symmetry turns out as one set. Tiling repeats the same set in every cell.
+  private func copiesPerSet(placement: TesseraPlacement, symmetry: LayerSymmetry) -> Int {
+    if case let .lattice(lattice) = placement, lattice.symmetry != .none { return .max }
+    return LayerSymmetryOrbit(symmetry: symmetry, tileSize: inputs.resolvedSize)?.count ?? 1
   }
 
   /// Places companion symbols onto matching local anchors/openings published by upstream layers.
@@ -1159,6 +1172,15 @@ private extension MosaicPlacementPlanner {
     }
   }
 
+  /// Keeps shapes at least as far apart as the space between their tiles, which would otherwise pinch the artwork.
+  func reservingFitGap(_ placement: TesseraPlacement) -> TesseraPlacement {
+    guard case var .organic(options) = placement, let fit = inputs.pattern.fit, fit.amount > 0, fit.look != .echo
+    else { return placement }
+
+    options.minimumSpacing = max(options.minimumSpacing, fit.gap)
+    return .organic(options)
+  }
+
   /// Applies a deterministic seed to public placement options.
   func apply(seed: UInt64, to placement: TesseraPlacement) -> TesseraPlacement {
     switch placement {
@@ -1278,6 +1300,14 @@ enum TesseraFingerprintBuilder {
     hasher.combine(pattern.symmetry.group.rawValue)
     hasher.combine(pattern.symmetry.columns)
     hasher.combine(pattern.symmetry.rows)
+    if let fit = pattern.fit {
+      hasher.combine(fit.look.rawValue)
+      hasher.combine(fit.amount)
+      hasher.combine(fit.gap)
+      hasher.combineSequence(fit.inks + [fit.ground]) { hasher, ink in
+        for part in [ink.red, ink.green, ink.blue, ink.alpha] { hasher.combine(part) }
+      }
+    }
     hasher.combineSequence(pattern.symbols) { hasher, symbol in
       combine(symbol: symbol, into: &hasher)
     }

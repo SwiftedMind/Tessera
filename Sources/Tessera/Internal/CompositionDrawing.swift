@@ -4,21 +4,60 @@ import os
 import SwiftUI
 
 extension TesseraComposition {
-  /// Work from the ordered logical placements, never from the tile renderer's clipped wrap fragments.
   func draw(
     in context: GraphicsContext,
-    entries: [SnapshotRenderEntry],
-    gridBands: [Int],
     cache: GeometryCache?,
     asynchronous: Bool,
     resolve: (SnapshotRenderEntry) -> GraphicsContext.ResolvedSymbol?,
   ) {
+    let drawing = snapshot.renderModel.baseDrawing
+    let symbols = drawing.entries.map(resolve)
+    if effect != nil, drawsBorder, let outline = boundary?.outline, let draw = drawing.border {
+      var background = context
+      draw(&background, outline)
+    }
+    forEachCopy(sizes: symbols.map { $0?.size }, cache: cache, asynchronous: asynchronous) { copy in
+      guard copy.isVisible, let symbol = symbols[copy.index] else { return }
+
+      copy.source.draw(symbol, in: context, at: copy.center, adjustment: copy.adjustment, drawing: copy.transition)
+    }
+  }
+
+  /// One copy as it appears in the frame.
+  struct PlacedCopy {
+    let index: Int
+    fileprivate let source: Source
+    let center: CGPoint
+    var adjustment = TesseraOccurrence.Adjustment()
+    /// Connected artwork that reroutes around an area.
+    var transition: TesseraTile.Drawing?
+    /// Whether it reaches into the frame and belongs to the part that shows.
+    let isVisible: Bool
+
+    var id: UUID { source.id }
+    var opacity: Double { max(0, min(1, source.opacity)) * adjustment.opacity }
+    var rotation: Angle { source.rotation + adjustment.rotation }
+    var scaleX: CGFloat { source.scaleX * adjustment.scale }
+    var scaleY: CGFloat { source.scaleY * adjustment.scale }
+    var radius: CGFloat { source.radius }
+    /// How far it is from where the source tile puts its first copy.
+    var travel: CGSize { CGSize(width: center.x - source.anchor.x, height: center.y - source.anchor.y) }
+  }
+
+  /// Work from the ordered logical placements, never from the tile renderer's clipped wrap fragments.
+  /// `sizes` are the resolved sizes of the layer's entries.
+  func forEachCopy(sizes: [CGSize?], cache: GeometryCache?, asynchronous: Bool, _ visit: (PlacedCopy) -> Void) {
+    let entries = snapshot.renderModel.baseDrawing.entries, gridBands = snapshot.renderModel.baseDrawing.gridBands
     let period = CGSize(width: snapshot.size.width * scale, height: snapshot.size.height * scale)
     let bounds = CGRect(origin: .zero, size: size)
-    let symbols = entries.map(resolve)
     let leavesByID = snapshot.renderModel.baseDrawing.symbols.reduce(into: [UUID: Symbol]()) { $0[$1.id] = $1 }
     let sources = entries.indices.map { index in
-      symbols[index].map { Source(entries[index], size: $0.size, composition: self, leavesByID: leavesByID) }
+      sizes[index].map {
+        Source(
+          entries[index], size: $0, tileRadius: tiles[index]?.radius ?? 0, composition: self,
+          leavesByID: leavesByID,
+        )
+      }
     }
     let drawing = snapshot.renderModel.baseDrawing
     var stationary = boundary == nil ? [] : drawing.stationary
@@ -36,20 +75,16 @@ extension TesseraComposition {
     )
     guard let originalEffect = effect else {
       geometry.forEachCopy { copy in
-        guard includesCenter?(copy.center) != false else { return }
+        guard let source = sources[copy.id.placement] else { return }
 
-        let index = copy.id.placement
-        guard let source = sources[index], let symbol = symbols[index] else { return }
-
-        source.draw(symbol, in: context, at: copy.center, adjustment: .init())
+        visit(PlacedCopy(
+          index: copy.id.placement, source: source, center: copy.center,
+          isVisible: includesCenter?(copy.center) != false,
+        ))
       }
       return
     }
 
-    if drawsBorder, let outline = boundary?.outline, let draw = drawing.border {
-      var background = context
-      draw(&background, outline)
-    }
     let protected = stationary.isEmpty ? nil : protectedArea
     if fixedGrid, let protected {
       // A wholly connected grid has no moving neighbors or overscan. Redraw it
@@ -57,11 +92,13 @@ extension TesseraComposition {
       let copies = cache?.lookup(geometry) ?? geometry.occurrences()
       for copy in copies {
         let index = copy.id.placement
-        guard includesCenter?(copy.center) != false, let source = sources[index],
-              let symbol = symbols[index] else { continue }
+        guard let source = sources[index] else { continue }
 
-        let transition = drawing.transition(copy, origin: origin, boundary: protected, styles: variants, pitch: pitch)
-        source.draw(symbol, in: context, at: copy.center, adjustment: .init(), drawing: transition)
+        visit(PlacedCopy(
+          index: index, source: source, center: copy.center,
+          transition: drawing.transition(copy, origin: origin, boundary: protected, styles: variants, pitch: pitch),
+          isVisible: includesCenter?(copy.center) != false,
+        ))
       }
       return
     }
@@ -71,10 +108,16 @@ extension TesseraComposition {
       ?? GeometryCache.Frame(geometry, effect, copies)
     for occurrence in frame.copies {
       let index = occurrence.id.placement
-      guard let source = frame.geometry.sources[index], let symbol = symbols[index] else { continue }
+      guard let source = frame.geometry.sources[index] else { continue }
 
       let change = occurrence.isPinned ? nil : frame.changes[occurrence.id]
-      let adjustment = change?.bounded(by: frame.geometry.displacement) ?? .init()
+      var adjustment = change?.bounded(by: frame.geometry.displacement) ?? .init()
+      if snapshot.renderModel.fit?.interlocks == true {
+        // A shape this small has handed its tile to its neighbors, so it leaves with it instead of littering their
+        // gaps.
+        let presence = max(0, min(1, (adjustment.scale - 0.3) / 0.3))
+        adjustment.opacity *= presence * presence * (3 - 2 * presence)
+      }
       guard adjustment.scale > 0, adjustment.opacity > 0 else { continue }
 
       let center = CGPoint(
@@ -82,18 +125,19 @@ extension TesseraComposition {
         y: occurrence.center.y + adjustment.translation.height,
       )
       let radius = source.radius * adjustment.scale
-      guard bounds.insetBy(dx: -radius, dy: -radius).contains(center),
-            includesCenter?(center) != false else { continue }
-
-      let transition = protected
+      let isVisible = bounds.insetBy(dx: -radius, dy: -radius).contains(center) && includesCenter?(center) != false
+      let transition = isVisible ? protected
         .flatMap { drawing.transition(
           occurrence,
           origin: frame.geometry.origin,
           boundary: $0,
           styles: variants,
           pitch: pitch,
-        ) }
-      source.draw(symbol, in: context, at: center, adjustment: adjustment, drawing: transition)
+        ) } : nil
+      visit(PlacedCopy(
+        index: index, source: source, center: center, adjustment: adjustment, transition: transition,
+        isVisible: isVisible,
+      ))
     }
   }
 
@@ -264,6 +308,7 @@ extension TesseraComposition {
     init(
       _ entry: SnapshotRenderEntry,
       size symbolSize: CGSize,
+      tileRadius: CGFloat,
       composition: TesseraComposition,
       leavesByID: [UUID: Symbol],
     ) {
@@ -297,7 +342,7 @@ extension TesseraComposition {
         y: composition.origin.y + position.y * composition.scale,
       )
       size = CGSize(width: symbolSize.width * abs(scaleX), height: symbolSize.height * abs(scaleY))
-      radius = hypot(size.width, size.height) / 2 + 2
+      radius = max(hypot(size.width, size.height) / 2, tileRadius * composition.scale) + 2
     }
 
     func draw(

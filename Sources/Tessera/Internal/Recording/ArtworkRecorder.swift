@@ -27,12 +27,16 @@ enum ArtworkRecorder {
     read(view, colorScheme: .light)?.graphic.inkOutline()
   }
 
-  /// A sharp picture of `view`, for artwork that can't be recorded.
-  static func picture(of view: some View, colorScheme: ColorScheme = .light) -> (image: CGImage, size: CGSize)? {
+  /// A picture of `view`, for artwork that can't be recorded. Sharp unless it would be longer than `longestSide`.
+  static func picture(
+    of view: some View,
+    colorScheme: ColorScheme = .light,
+    longestSide: CGFloat = 2048,
+  ) -> (image: CGImage, size: CGSize)? {
     guard let size = measure(view) else { return nil }
 
     let padded = paddedSize(for: size)
-    let scale = min(3, 2048 / max(padded.width, padded.height))
+    let scale = min(3, longestSide / max(padded.width, padded.height))
     return render(view, size: size, padded: padded, scale: scale, colorScheme: colorScheme).map { ($0, padded) }
   }
 

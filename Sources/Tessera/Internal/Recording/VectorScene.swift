@@ -133,6 +133,10 @@ extension VectorScene {
     }
 
     let regionClips = region.map { [$0] } ?? []
+    if let fit = model.fit {
+      let copies = fit.copies(in: model, size: snapshot.size) { recorder.motif(for: $0, tint: nil) }
+      if !copies.isEmpty { layers.append(Layer(id: "fit", copies: copies, clips: regionClips)) }
+    }
     guard add(
       "base", model.baseDrawing, offset: model.baseOffset, blendMode: model.baseBlendMode, clips: regionClips,
     ) else { return nil }
@@ -321,12 +325,7 @@ private struct MotifRecorder {
   mutating func motif(for graphic: VectorGraphic, tint: Color.Resolved?) -> Int {
     let graphic = tint.map { tint in
       graphic.mappingColors { color, _ in
-        VectorGraphic.RGBA(
-          red: min(1, color.red * 0.28 + Double(tint.red) * 0.72),
-          green: min(1, color.green * 0.28 + Double(tint.green) * 0.72),
-          blue: min(1, color.blue * 0.28 + Double(tint.blue) * 0.72),
-          alpha: color.alpha,
-        )
+        color.tinted(tint)
       }
     } ?? graphic
     if let known = graphics[graphic] { return known }

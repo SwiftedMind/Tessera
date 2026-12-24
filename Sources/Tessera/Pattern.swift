@@ -22,6 +22,8 @@ public struct Pattern: @unchecked Sendable {
   public var blendMode: TesseraBlendMode
   /// Optional layer-level crystallographic wallpaper symmetry applied to the base layer.
   public var symmetry: LayerSymmetry
+  /// Grows the space around the shapes of every layer into tiles.
+  public var fit: PatternFit?
 
   /// Creates a pattern definition.
   public init(
@@ -32,6 +34,7 @@ public struct Pattern: @unchecked Sendable {
     offset: CGSize = .zero,
     blendMode: TesseraBlendMode = .normal,
     symmetry: LayerSymmetry = .none,
+    fit: PatternFit? = nil,
   ) {
     self.symbols = symbols
     self.placement = placement
@@ -40,12 +43,14 @@ public struct Pattern: @unchecked Sendable {
     self.offset = offset
     self.blendMode = blendMode
     self.symmetry = symmetry
+    self.fit = fit
   }
 
   /// Creates a multi-layer pattern from an ordered stack of `PatternLayer` values.
   public init(
     layers: [PatternLayer],
     mosaics: [Mosaic] = [],
+    fit: PatternFit? = nil,
   ) {
     if let first = layers.first, first.opacity >= 1, first.zIndex == 0, first.interaction == .independent {
       symbols = first.symbols
@@ -63,6 +68,7 @@ public struct Pattern: @unchecked Sendable {
       additionalLayers = layers
     }
     self.mosaics = mosaics
+    self.fit = fit
   }
 
   /// Generates a random non-zero seed.

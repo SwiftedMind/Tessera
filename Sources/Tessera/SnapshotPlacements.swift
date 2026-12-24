@@ -103,16 +103,8 @@ public extension TesseraSnapshot {
         drawing.entries[i] = .generated(drawing.placements[index], placementSequence: index)
       }
     }
-    let old = copy.renderModel.additionalLayers[layerIndex]
-    copy.renderModel.additionalLayers[layerIndex] = SnapshotPatternLayer(
-      id: old.id,
-      drawing: drawing,
-      offset: old.offset,
-      opacity: old.opacity,
-      zIndex: old.zIndex,
-      blendMode: old.blendMode,
-      clipMaskPath: old.clipMaskPath,
-    )
+    copy.renderModel.additionalLayers[layerIndex].drawing = drawing
+    if !edits.isEmpty { copy.updateFit() }
     return copy
   }
 
@@ -140,6 +132,7 @@ public extension TesseraSnapshot {
         symbols: recolorSymbols(drawing.sourceSymbols),
         placements: drawing.placements,
         pins: drawing.pinnedSymbols,
+        copiesPerSet: drawing.copiesPerSet,
       )
     }
     var copy = self
@@ -147,16 +140,16 @@ public extension TesseraSnapshot {
     if let orig = copy.renderModel.originalBaseDrawing {
       copy.renderModel.originalBaseDrawing = recolorDrawing(orig)
     }
-    copy.renderModel.additionalLayers = copy.renderModel.additionalLayers.map { layer in
-      SnapshotPatternLayer(
-        id: layer.id,
-        drawing: recolorDrawing(layer.drawing),
-        offset: layer.offset,
-        opacity: layer.opacity,
-        zIndex: layer.zIndex,
-        blendMode: layer.blendMode,
-        clipMaskPath: layer.clipMaskPath,
-      )
+    for index in copy.renderModel.additionalLayers.indices {
+      copy.renderModel.additionalLayers[index]
+        .drawing = recolorDrawing(copy.renderModel.additionalLayers[index].drawing)
+    }
+    if var fit = copy.renderModel.fit {
+      for symbol in copy.renderModel.fitLayers.flatMap(\.drawing.symbols) {
+        if let graphic = symbol.resolvedVectorGraphic() { fit.shapes[.generated(symbol.id)] = FitShape(graphic) }
+      }
+      copy.renderModel.fit = fit
+      copy.updateFit()
     }
     return copy
   }
@@ -166,8 +159,10 @@ public extension TesseraSnapshot {
     var copy = self
     copy.renderModel.baseDrawing = renderModel.baseStructure?.generated ?? renderModel
       .originalBaseDrawing ?? renderModel.baseDrawing
+    let isUnchanged = renderModel.originalBaseDrawing == nil && renderModel.baseStructure == nil
     copy.renderModel.originalBaseDrawing = nil
     copy.renderModel.baseStructure = nil
+    if !isUnchanged { copy.updateFit() }
     return copy
   }
 
@@ -206,7 +201,9 @@ public extension TesseraSnapshot {
       symbols: generated.sourceSymbols,
       placements: placements,
       pins: generated.pinnedSymbols,
+      copiesPerSet: generated.copiesPerSet,
     )
+    result.updateFit()
     return result
   }
 
@@ -234,7 +231,18 @@ public extension TesseraSnapshot {
       }
     }
     copy.renderModel.baseDrawing = drawing
+    if !edits.isEmpty || renderModel.originalBaseDrawing != nil { copy.updateFit() }
     return copy
+  }
+}
+
+extension VectorGraphic.RGBA {
+  /// This color drawn through `GraphicsContext.applyPlacementTint`.
+  func tinted(_ tint: Color.Resolved) -> Self {
+    Self(
+      red: min(1, red * 0.28 + Double(tint.red) * 0.72), green: min(1, green * 0.28 + Double(tint.green) * 0.72),
+      blue: min(1, blue * 0.28 + Double(tint.blue) * 0.72), alpha: alpha,
+    )
   }
 }
 
