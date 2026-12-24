@@ -15,19 +15,22 @@ struct FitTile: Sendable {
   let pieces: [Piece]
   let ink: VectorGraphic.RGBA
   let opacity: Double
+  /// Farthest point from the shape's center.
+  let radius: CGFloat
+  /// Shared by a shape and its mirrored or turned copies.
+  let set: Int?
 
-  init(pane: Path?, lead: Path?, ink: VectorGraphic.RGBA, leadInk: VectorGraphic.RGBA?, opacity: Double) {
+  init(
+    pane: Path?, lead: Path?, ink: VectorGraphic.RGBA, leadInk: VectorGraphic.RGBA?, opacity: Double, set: Int? = nil,
+  ) {
     self.ink = ink
+    self.set = set
     self.opacity = opacity
     pieces = [
       lead.flatMap { path in leadInk.map { Piece(path: path, color: $0) } },
       pane.map { Piece(path: $0, color: ink) },
     ].compactMap(\.self)
-  }
-
-  /// Farthest point from the shape's center.
-  var radius: CGFloat {
-    pieces.reduce(0) { radius, piece in
+    radius = pieces.reduce(0) { radius, piece in
       let box = piece.path.boundingRect
       return max(radius, hypot(max(abs(box.minX), abs(box.maxX)), max(abs(box.minY), abs(box.maxY))))
     }
@@ -51,13 +54,15 @@ struct SnapshotFit: Sendable {
   /// Points a tile may reach from its ink.
   private(set) var growth: CGFloat = 0
   private var dots: FitField.Dots?
+  /// Whether links may hang towards the bottom, which would break a reflected pattern.
+  private var linksHang = false
   /// The color between panes of glass.
   private(set) var lead: VectorGraphic.RGBA?
   /// How the tile is divided, kept only between refits because it takes a few megabytes.
   private var field: FitField?
 
   /// Whether tiles fill most of the space. A shape that disappears then hands its space over instead of fading there.
-  var interlocks: Bool { fit.amount > 0.7 }
+  var interlocks: Bool { fit.amount > 0.7 && fit.look != .connect }
 }
 
 extension SnapshotRenderModel {
@@ -132,7 +137,9 @@ extension SnapshotFit {
     }
     var sources: [Source] = []
     var placements: [FitField.Placement] = []
+    var sets = 0
     for (layer, drawing, offset, opacity) in model.fitLayers where opacity > 0 {
+      var known: [SIMD2<Int>: Int] = [:]
       for (index, entry) in drawing.entries.enumerated() {
         guard let shape = shapes[drawing.key(for: entry)] else { continue }
 
@@ -143,15 +150,22 @@ extension SnapshotFit {
           let scaleX = placement.scale * placement.scaleX, scaleY = placement.scale * placement.scaleY
           guard scaleX != 0, scaleY != 0 else { continue }
 
+          let set = placement.occurrenceIndex / drawing.copiesPerSet
           sources.append(Source(
             layer: layer, entry: index, opacity: placement.opacity * opacity, tint: placement.tint,
-            shape: placement.sourceOrder, set: placement.occurrenceIndex / drawing.copiesPerSet,
+            shape: placement.sourceOrder, set: set,
           ))
+          let key = SIMD2(placement.sourceOrder, set)
+          if known[key] == nil {
+            known[key] = sets
+            sets += 1
+          }
           placements.append(FitField.Placement(
             shape: shape,
             center: CGPoint(x: placement.position.x + offset.width, y: placement.position.y + offset.height),
             rotation: placement.rotationRadians, scaleX: scaleX, scaleY: scaleY,
             clip: placement.clipRect?.offsetBy(dx: offset.width, dy: offset.height),
+            set: drawing.copiesPerSet > 1 ? known[key] : nil,
           ))
         case let .pinned(pin, sourceOrder):
           guard pin.scale != 0 else { continue }
@@ -173,6 +187,7 @@ extension SnapshotFit {
     guard let field = current else { return }
 
     growth = field.growth(filling: fit.amount)
+    linksHang = model.fitLayers.allSatisfy { $0.drawing.copiesPerSet == 1 }
     if fit.look == .dots {
       // Dots start in the most open spots and close in on the shapes from there.
       let start = field.growth(filling: max(0, 0.55 - fit.amount))
@@ -180,39 +195,55 @@ extension SnapshotFit {
       dots = FitField.Dots(spacing: fit.gap, start: start, end: end)
     }
     let colors = zip(sources, placements).map { source, placement in placement.shape.colors.tinted(source.tint) }
-    let inks = FitInks(fit: fit, shapes: colors)
+    let areas = placements.map { Double($0.shape.area * abs($0.scaleX * $0.scaleY)) }
+    let inks = FitInks(fit: fit, shapes: colors, areas: areas)
     lead = fit.look == .glass ? inks.lead : nil
     let outlines = outlines(in: field, size: size)
     for (index, source) in sources.enumerated() {
       tiles[source.layer, default: [:]][source.entry] = FitTile(
         pane: outlines.panes[index].map { Path($0) }, lead: outlines.leads?[index].map { Path($0) },
         ink: inks.ink(for: colors[index], shape: source.shape, set: source.set), leadInk: lead, opacity: source.opacity,
+        set: placements[index].set,
       )
     }
   }
 
   /// Every tile's outline, and the lead around it for glass. `scale` is how much larger than the snapshot the field is.
-  /// `origin` is where the snapshot's corner lies in it.
+  /// `origin` is where the snapshot's corner lies in it, and `chosen` leaves out the other tiles.
   func outlines(
-    in field: FitField, size: CGSize, scale: CGFloat = 1, origin: CGPoint = .zero,
+    in field: FitField, of chosen: [Bool]? = nil, size: CGSize, scale: CGFloat = 1, origin: CGPoint = .zero,
   ) -> (panes: [CGPath?], leads: [CGPath?]?) {
     let gap = fit.gap * scale, growth = growth * scale
     let hairline = max(field.step.width, field.step.height) / 2
+    if fit.look == .connect {
+      let style = FitLinks.Style(
+        link: fit.link, amount: fit.amount, width: max(0.5 * scale, gap), bend: fit.bend, hangs: linksHang,
+      )
+      return (FitLinks(field, amount: fit.amount).paths(style), nil)
+    }
     if fit.look == .dots, let dots {
       return (field.dots(dots, size: size, scale: scale, origin: origin), nil)
     }
     if fit.look == .lines {
-      return (field.outlines([.init(inset: -hairline, growth: growth + gap / 2, line: max(0.5 * scale, gap))])[0], nil)
+      return (
+        field.outlines([.init(
+          inset: -hairline,
+          growth: growth + gap / 2,
+          line: max(0.5 * scale, gap),
+          rounding: gap * 1.6,
+        )], of: chosen)[0],
+        nil,
+      )
     }
     if fit.look == .echo {
       // The first ring starts a gap away from the ink, so the smallest amounts already show some of it.
       let band = max(1.5 * scale, gap)
-      return (field.outlines([.init(inset: -hairline, growth: growth + band, band: band)])[0], nil)
+      return (field.outlines([.init(inset: -hairline, growth: growth + band, band: band)], of: chosen)[0], nil)
     }
-    var bounds = [FitField.Bounds(inset: gap / 2, growth: growth)]
+    var bounds = [FitField.Bounds(inset: gap / 2, growth: growth, rounding: gap * 1.4)]
     // Neighbors share the lead between them, so each brings half of it.
     if fit.look == .glass { bounds.append(.init(inset: -hairline, growth: growth + gap / 2)) }
-    let outlines = field.outlines(bounds)
+    let outlines = field.outlines(bounds, of: chosen)
     return (outlines[0], fit.look == .glass ? outlines[1] : nil)
   }
 }

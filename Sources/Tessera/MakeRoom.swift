@@ -200,29 +200,32 @@ extension TesseraComposition.Effect {
 }
 
 extension TesseraComposition.Effect.RoomKey {
+  var isDragging: Bool { previewingDrag || fields.contains(where: \.previewingDrag) }
+
   /// The area that stays clear of tiles, and nothing where shapes only fade in place.
-  var opening: (bounds: CGRect, distance: (CGPoint) -> CGFloat)? {
-    var openings: [(bounds: CGRect, distance: (CGPoint) -> CGFloat)] = fields.map { field in
+  var opening: FitField.Opening? {
+    var bounds: [CGRect] = [], distances: [@Sendable (CGPoint) -> CGFloat] = []
+    for field in fields {
       let margin = field.reach * Self.openingMargin
-      return (field.openBounds.insetBy(dx: -margin, dy: -margin), { field.opening($0) - margin })
+      // Neighboring contours melt together, which reaches a little past both.
+      let around = margin + field.reach * 0.1
+      bounds += field.openBounds.map { $0.insetBy(dx: -around, dy: -around) }
+      distances.append { field.opening($0) - margin }
     }
     for region in sdfRegions {
       if case .veil = region.behavior { continue }
-      guard let bounds = region.boundary.boundingBox else { continue }
+      guard let box = region.boundary.boundingBox else { continue }
 
       let extra = min(1, max(0, region.amount - 1))
       let margin = region.reach * ((1 + 0.5 * extra) * extra * 0.22 + Self.openingMargin)
-      let closing = (1 - min(1, region.amount)) * min(bounds.width, bounds.height) / 2
-      openings.append((
-        bounds.insetBy(dx: -margin, dy: -margin), { region.boundary.distance(at: $0) - margin + closing },
-      ))
+      let closing = (1 - min(1, region.amount)) * min(box.width, box.height) / 2
+      bounds.append(box.insetBy(dx: -margin, dy: -margin))
+      distances.append { region.boundary.distance(at: $0) - margin + closing }
     }
-    guard let first = openings.first else { return nil }
+    guard let first = distances.first else { return nil }
 
-    return (
-      openings.dropFirst().reduce(first.bounds) { $0.union($1.bounds) },
-      { point in openings.reduce(.infinity) { min($0, $1.distance(point)) } },
-    )
+    let others = distances.dropFirst()
+    return .init(bounds: bounds, distance: { point in others.reduce(first(point)) { min($0, $1(point)) } })
   }
 
   /// Tiles end this share of the reach before the area, so lettering that fills it never touches them.
@@ -566,7 +569,10 @@ struct RoomField: Equatable, Sendable {
     var fit: CGFloat = 1
   }
 
-  var openBounds: CGRect { area.insetBy(dx: -clearance, dy: -clearance) }
+  /// Rectangles around what stays clear.
+  var openBounds: [CGRect] {
+    (contours.isEmpty ? [area] : contours).map { $0.insetBy(dx: -clearance, dy: -clearance) }
+  }
 
   /// Distance to the edge of the area that is clear, which opens from its middle as the amount grows.
   func opening(_ point: CGPoint) -> CGFloat {

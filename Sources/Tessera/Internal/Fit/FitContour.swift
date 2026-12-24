@@ -9,15 +9,22 @@ struct FitContour {
   let columns: Int
   let rows: Int
 
-  func path(origin: CGPoint, step: CGSize, smallestArea: CGFloat) -> CGPath? {
+  /// `rounding` is how far from a corner its curve starts. Outer lines can keep their corners to meet other shapes
+  /// there.
+  func path(origin: CGPoint, step: CGSize, smallestArea: CGFloat, rounding: CGFloat = 0,
+            roundsOutside: Bool = true) -> CGPath? {
     let path = CGMutablePath()
     for loop in loops() {
       let points = loop.map {
         CGPoint(x: origin.x + CGFloat($0.x) * step.width, y: origin.y + CGFloat($0.y) * step.height)
       }
-      guard abs(Self.area(of: points)) >= smallestArea else { continue }
+      let area = Self.area(of: points)
+      guard abs(area) >= smallestArea else { continue }
 
-      Self.append(Self.simplified(points, tolerance: max(step.width, step.height) * 0.1), to: path)
+      // Holes run the other way around.
+      var line = Self.simplified(points, tolerance: max(step.width, step.height) * 0.1)
+      if rounding > 0, roundsOutside || area > 0 { line = Self.rounded(line, by: rounding) }
+      Self.append(line, to: path)
     }
     return path.isEmpty ? nil : path
   }
@@ -130,6 +137,63 @@ struct FitContour {
     return ring.indices.dropLast().filter { keeps[$0] }.map { ring[$0] }
   }
 
+  /// Whether the line turns sharply at a point.
+  private static func isCorner(_ index: Int, of points: [CGPoint]) -> Bool {
+    let before = points[(index + points.count - 1) % points.count], here = points[index]
+    let after = points[(index + 1) % points.count]
+    let arriving = CGVector(dx: here.x - before.x, dy: here.y - before.y)
+    let leaving = CGVector(dx: after.x - here.x, dy: after.y - here.y)
+    let lengths = max(hypot(arriving.dx, arriving.dy), 1e-9) * max(hypot(leaving.dx, leaving.dy), 1e-9)
+    return (arriving.dx * leaving.dx + arriving.dy * leaving.dy) / lengths <= 0.82
+  }
+
+  /// Replaces every corner with a curve that starts and ends `reach` along the line from it.
+  private static func rounded(_ points: [CGPoint], by reach: CGFloat) -> [CGPoint] {
+    let count = points.count
+    let corners = points.indices.filter { isCorner($0, of: points) }
+    guard count > 3, !corners.isEmpty else { return points }
+
+    // How far along the line each point lies.
+    var places: [CGFloat] = [0]
+    for index in points.indices { places.append(places[index] + distance(points[index], points[(index + 1) % count])) }
+    let length = places[count]
+    func point(at place: CGFloat) -> CGPoint {
+      let place = (place.truncatingRemainder(dividingBy: length) + length).truncatingRemainder(dividingBy: length)
+      var low = 0, high = count
+      while high - low > 1 {
+        let middle = (low + high) / 2
+        if places[middle] <= place { low = middle } else { high = middle }
+      }
+      let share = (place - places[low]) / max(places[low + 1] - places[low], 1e-9)
+      let start = points[low], end = points[(low + 1) % count]
+      return CGPoint(x: start.x + (end.x - start.x) * share, y: start.y + (end.y - start.y) * share)
+    }
+
+    var result: [CGPoint] = []
+    for (order, corner) in corners.enumerated() {
+      let next = corners[(order + 1) % corners.count], previous = corners[(order + corners.count - 1) % corners.count]
+      func gap(_ from: Int, _ to: Int) -> CGFloat { places[to] - places[from] + (to <= from ? length : 0) }
+      let before = min(reach, gap(previous, corner) * 0.46), after = min(reach, gap(corner, next) * 0.46)
+      let start = point(at: places[corner] - before), end = point(at: places[corner] + after)
+      for step in 0...6 {
+        let t = CGFloat(step) / 6, u = 1 - t
+        result.append(CGPoint(
+          x: u * u * start.x + 2 * u * t * points[corner].x + t * t * end.x,
+          y: u * u * start.y + 2 * u * t * points[corner].y + t * t * end.y,
+        ))
+      }
+      // The untouched stretch up to the next corner's curve.
+      let stretch = gap(corner, next), last = stretch - min(reach, stretch * 0.46)
+      var index = (corner + 1) % count
+      while index != next {
+        let place = gap(corner, index)
+        if place > after + 1e-6, place < last - 1e-6 { result.append(points[index]) }
+        index = (index + 1) % count
+      }
+    }
+    return result
+  }
+
   /// Draws gentle bends as curves and leaves sharp ones as corners.
   private static func append(_ points: [CGPoint], to path: CGMutablePath) {
     let count = points.count
@@ -140,12 +204,9 @@ struct FitContour {
     }
     // The direction a curve passes through each point, or none at a corner.
     let directions: [CGVector?] = points.indices.map { index in
-      let before = points[(index + count - 1) % count], here = points[index], after = points[(index + 1) % count]
-      let arriving = CGVector(dx: here.x - before.x, dy: here.y - before.y)
-      let leaving = CGVector(dx: after.x - here.x, dy: after.y - here.y)
-      let lengths = max(hypot(arriving.dx, arriving.dy), 1e-9) * max(hypot(leaving.dx, leaving.dy), 1e-9)
-      guard (arriving.dx * leaving.dx + arriving.dy * leaving.dy) / lengths > 0.82 else { return nil }
+      guard !isCorner(index, of: points) else { return nil }
 
+      let before = points[(index + count - 1) % count], after = points[(index + 1) % count]
       let through = CGVector(dx: after.x - before.x, dy: after.y - before.y)
       let length = max(hypot(through.dx, through.dy), 1e-9)
       return CGVector(dx: through.dx / length, dy: through.dy / length)

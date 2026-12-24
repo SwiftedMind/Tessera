@@ -45,8 +45,13 @@ extension TesseraComposition {
   }
 
   /// Work from the ordered logical placements, never from the tile renderer's clipped wrap fragments.
-  /// `sizes` are the resolved sizes of the layer's entries.
-  func forEachCopy(sizes: [CGSize?], cache: GeometryCache?, asynchronous: Bool, _ visit: (PlacedCopy) -> Void) {
+  /// `sizes` are the resolved sizes of the layer's entries. Copies that disappeared are visited too, as invisible ones.
+  ///
+  /// Returns the area these places were solved for, which trails behind the current one during a fast drag.
+  @discardableResult
+  func forEachCopy(
+    sizes: [CGSize?], cache: GeometryCache?, asynchronous: Bool, _ visit: (PlacedCopy) -> Void,
+  ) -> Effect.RoomKey? {
     let entries = snapshot.renderModel.baseDrawing.entries, gridBands = snapshot.renderModel.baseDrawing.gridBands
     let period = CGSize(width: snapshot.size.width * scale, height: snapshot.size.height * scale)
     let bounds = CGRect(origin: .zero, size: size)
@@ -82,7 +87,7 @@ extension TesseraComposition {
           isVisible: includesCenter?(copy.center) != false,
         ))
       }
-      return
+      return nil
     }
 
     let protected = stationary.isEmpty ? nil : protectedArea
@@ -100,7 +105,7 @@ extension TesseraComposition {
           isVisible: includesCenter?(copy.center) != false,
         ))
       }
-      return
+      return originalEffect.roomKey
     }
     let effect = originalEffect.excluding(stationary)
     let copies = cache?.lookup(geometry) ?? geometry.occurrences()
@@ -118,14 +123,14 @@ extension TesseraComposition {
         let presence = max(0, min(1, (adjustment.scale - 0.3) / 0.3))
         adjustment.opacity *= presence * presence * (3 - 2 * presence)
       }
-      guard adjustment.scale > 0, adjustment.opacity > 0 else { continue }
-
+      let isGone = adjustment.scale <= 0 || adjustment.opacity <= 0
       let center = CGPoint(
         x: occurrence.center.x + adjustment.translation.width,
         y: occurrence.center.y + adjustment.translation.height,
       )
       let radius = source.radius * adjustment.scale
-      let isVisible = bounds.insetBy(dx: -radius, dy: -radius).contains(center) && includesCenter?(center) != false
+      let isVisible = !isGone && bounds.insetBy(dx: -radius, dy: -radius).contains(center)
+        && includesCenter?(center) != false
       let transition = isVisible ? protected
         .flatMap { drawing.transition(
           occurrence,
@@ -139,6 +144,7 @@ extension TesseraComposition {
         isVisible: isVisible,
       ))
     }
+    return frame.key
   }
 
   /// Keep one layout per canvas. Resolved symbols belong to their drawing context and never enter the cache.

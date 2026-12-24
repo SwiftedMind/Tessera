@@ -55,7 +55,8 @@ struct PatternFitTests {
     }
     #expect(model.baseDrawing.copiesPerSet == 8)
     #expect(colors.count > 1)
-    #expect(colors.values.allSatisfy { $0.count == (look == .glass ? 2 : 1) })
+    // Rings can find no room around a shape.
+    #expect(colors.values.allSatisfy { $0.count == (look == .glass ? 2 : 1) || $0.isEmpty && look == .echo })
   }
 
   @Test
@@ -72,11 +73,15 @@ struct PatternFitTests {
     }
   }
 
-  /// Dots and lines are printed between the shapes, so they repeat every reflection and leave the artwork alone.
-  @Test(arguments: [PatternFit.Look.dots, .lines])
-  func `Prints between shapes mirror exactly and stay off the ink`(look: PatternFit.Look) async throws {
+  /// Dots, lines and links are printed between the shapes, so they repeat every reflection and leave the artwork alone.
+  @Test(arguments: [(PatternFit.Look.dots, PatternFit.Link.thread), (.lines, .thread)]
+    + PatternFit.Link.allCases.map { (.connect, $0) })
+  func `Prints between shapes mirror exactly and stay off the ink`(
+    look: PatternFit.Look, link: PatternFit.Link,
+  ) async throws {
     let snapshot = try await Self.snapshot(
-      fit: .init(look: look, gap: look == .dots ? 9 : 2), symmetry: .init(group: .kaleidoscope4, columns: 1, rows: 1),
+      fit: .init(look: look, gap: look == .dots ? 9 : look == .connect ? 4 : 2, link: link),
+      symmetry: .init(group: .kaleidoscope4, columns: 1, rows: 1),
     )
     let model = snapshot.renderModel
     let tiles = try #require(model.fit?.tiles[.base])
@@ -104,7 +109,8 @@ struct PatternFitTests {
         total += 1
         printed += isInked ? 1 : 0
         unlike += isPrinted(240 - x, y) == isInked && isPrinted(y, x) == isInked ? 0 : 1
-        onInk += isInked && centers.contains { hypot($0.x - x, $0.y - y) < 10 } ? 1 : 0
+        // Links tuck their ends under the shapes they join.
+        onInk += isInked && centers.contains { hypot($0.x - x, $0.y - y) < (look == .connect ? 6 : 10) } ? 1 : 0
       }
     }
     #expect(printed > total / 50)
@@ -113,7 +119,7 @@ struct PatternFitTests {
     #expect(unlike <= total / 100)
   }
 
-  @Test(arguments: [PatternFit.Look.echo, .dots, .lines])
+  @Test(arguments: [PatternFit.Look.echo, .dots, .lines, .connect])
   func `Prints between shapes leave Scatter as it was`(look: PatternFit.Look) async throws {
     let plain = try await Self.snapshot(fit: .init(amount: 0))
     let printed = try await Self.snapshot(fit: .init(look: look, gap: 24))
@@ -137,6 +143,53 @@ struct PatternFitTests {
         // Each neighbor brings its own half.
         #expect(lines[0]?.contains(CGPoint(x: 40 - toBorder, y: y)) == isInside)
         #expect(lines[1]?.contains(CGPoint(x: toBorder - 40, y: y)) == isInside)
+      }
+    }
+  }
+
+  @Test
+  func `Links run from edge to edge of neighbors, also across the end of the tile`() throws {
+    let shape = try #require(FitShape(Self.dot(radius: 10)))
+    let size = CGSize(width: 200, height: 200)
+    // The second dot is closer around the left edge of the tile than through its middle.
+    let centers = [CGPoint(x: 30, y: 100), CGPoint(x: 160, y: 100)]
+    let field = try #require(FitField(
+      placements: centers.map { .init(shape: shape, center: $0, rotation: 0, scaleX: 1, scaleY: 1) },
+      size: size, wraps: true, margin: 3,
+    ))
+    let paths = FitLinks(field, amount: 0)
+      .paths(.init(link: .thread, amount: 0, width: 4, bend: 0, hangs: false))
+    let left = try #require(paths[0]), right = try #require(paths[1])
+    // 50 points of open space on that side, half of it for each dot.
+    for step in 1...24 {
+      #expect(left.contains(CGPoint(x: -10 - step, y: 0)))
+      #expect(right.contains(CGPoint(x: 10 + step, y: 0)))
+    }
+    #expect(!left.contains(CGPoint(x: -20, y: 2.5)))
+    #expect(!left.contains(CGPoint(x: -37, y: 0)))
+    // More links join the far sides too.
+    let all = FitLinks(field, amount: 1).paths(.init(link: .thread, amount: 1, width: 4, bend: 0, hangs: false))
+    #expect(all[0]?.contains(CGPoint(x: 30, y: 0)) == true)
+  }
+
+  @Test(arguments: PatternFit.Link.allCases)
+  func `Links that meet on a shape leave no holes`(link: PatternFit.Link) throws {
+    let shape = try #require(FitShape(Self.dot(radius: 3)))
+    func paths(_ centers: [Double]) throws -> [CGPath?] {
+      let field = try #require(FitField(
+        placements: centers.map {
+          .init(shape: shape, center: CGPoint(x: $0, y: 50), rotation: 0, scaleX: 1, scaleY: 1)
+        },
+        size: CGSize(width: 200, height: 100), wraps: false, margin: 3,
+      ))
+      return FitLinks(field, amount: 1).paths(.init(link: link, amount: 1, width: 12, bend: 0, hangs: false))
+    }
+    let left = try #require(paths([40, 100])[1]), right = try #require(paths([100, 160])[0])
+    let both = try #require(paths([40, 100, 160])[1])
+    for x in stride(from: -25.25, through: 25, by: 1) {
+      for y in stride(from: -15.25, through: 15, by: 1) {
+        let point = CGPoint(x: x, y: y)
+        #expect(both.contains(point) == (left.contains(point) || right.contains(point)))
       }
     }
   }
@@ -200,6 +253,51 @@ struct PatternFitTests {
     let rim = area.insetBy(dx: -9, dy: -9)
     #expect(try share(of: CGRect(x: rim.minX, y: rim.minY, width: 1, height: rim.height)) > 0.7)
     #expect(try share(of: CGRect(x: rim.minX, y: rim.minY, width: rim.width, height: 1)) > 0.7)
+  }
+
+  /// Only the part of a canvas that changed is measured again, so its tiles must match the ones of a whole canvas.
+  @Test
+  func `Tiles in a part of the canvas are the same as in all of it`() throws {
+    let shape = try #require(FitShape(Self.dot(radius: 8)))
+    let size = CGSize(width: 400, height: 300)
+    let placements = (0..<120).map { index in
+      let angle = Double(index) * 2.4, reach = Double(index).squareRoot() * 20
+      return FitField.Placement(
+        shape: shape, center: CGPoint(x: 200 + cos(angle) * reach, y: 150 + sin(angle) * reach), rotation: angle,
+        scaleX: 0.8, scaleY: 0.8,
+      )
+    }
+    let hole = CGRect(x: 120, y: 100, width: 60, height: 50)
+    let opening = FitField.Opening(bounds: [hole]) { point in
+      let x = abs(point.x - hole.midX) - hole.width / 2, y = abs(point.y - hole.midY) - hole.height / 2
+      return hypot(max(0, x), max(0, y)) + min(0, max(x, y))
+    }
+    var area = FitArea(CGRect(origin: .zero, size: size))
+    area.insert(hole.insetBy(dx: -50, dy: -50))
+    func outlines(in area: FitArea?) throws -> [CGPath?] {
+      let field = try #require(FitField(
+        placements: placements, size: size, wraps: false, margin: 2, samples: 40000, opening: opening, in: area,
+      ))
+      return field.outlines([.init(inset: 2, growth: .infinity)])[0]
+    }
+    let whole = try outlines(in: nil), part = try outlines(in: area)
+    var compared = 0
+    for (index, placement) in placements.enumerated()
+      where hole.insetBy(dx: -28, dy: -28).contains(placement.center) && !hole.contains(placement.center) {
+      #expect(whole[index] == part[index])
+      compared += 1
+    }
+    #expect(compared > 5)
+    // Tiles stop half a gap before the opening.
+    for (index, placement) in placements.enumerated() {
+      guard let outline = whole[index] else { continue }
+
+      for x in stride(from: hole.minX - 1.2, through: hole.maxX + 1.2, by: 3) {
+        for y in stride(from: hole.minY - 1.2, through: hole.maxY + 1.2, by: 3) {
+          #expect(!outline.contains(CGPoint(x: x - placement.center.x, y: y - placement.center.y)))
+        }
+      }
+    }
   }
 
   private static func snapshot(fit: PatternFit, symmetry: LayerSymmetry = .none) async throws -> TesseraSnapshot {

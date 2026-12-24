@@ -15,6 +15,8 @@ struct FitShape: Sendable {
   let core: CGPoint
   /// The shape's main colors and how much of its ink each covers, largest first.
   let colors: [Share]
+  /// How much of the plane the ink covers, in square points.
+  let area: CGFloat
 
   struct Share: Sendable {
     var color: VectorGraphic.RGBA
@@ -137,27 +139,33 @@ extension FitShape {
 
     /// Signed distance in shape points at a position measured from the shape's center.
     @inline(__always)
-    func distance(at point: SIMD2<Float>) -> Float {
-      let place = (point - origin) / step
-      if place.x >= 0, place.y >= 0, place.x < Float(columns - 1), place.y < Float(rows - 1) {
-        let left = Int(place.x), top = Int(place.y)
-        let u = place.x - Float(left), v = place.y - Float(top)
+    func distance(_ x: Float, _ y: Float) -> Float {
+      let placeX = (x - origin.x) / step, placeY = (y - origin.y) / step
+      if placeX >= 0, placeY >= 0, placeX < Float(columns - 1), placeY < Float(rows - 1) {
+        let left = Int(placeX), top = Int(placeY)
+        let u = placeX - Float(left), v = placeY - Float(top)
         let corner = near + (top * columns + left)
         return ((corner[0] * (1 - u) + corner[1] * u) * (1 - v)
           + (corner[columns] * (1 - u) + corner[columns + 1] * u) * v) * step
       }
 
       // Points beyond the coarse grid look along the line to its middle, where the closest ink barely changes.
-      let middle = Float(Self.farSide - 1) / 2
-      var cell = (place - farOrigin) / farStep - middle
-      cell *= min(1, middle / max(abs(cell.x), abs(cell.y)))
-      cell += middle
-      let left = max(0, min(Self.farSide - 2, Int(cell.x))), top = max(0, min(Self.farSide - 2, Int(cell.y)))
+      let middle = Float(Self.farSide - 1) / 2, last = Self.farSide - 2
+      var cellX = (placeX - farOrigin.x) / farStep - middle, cellY = (placeY - farOrigin.y) / farStep - middle
+      let reach = max(abs(cellX), abs(cellY))
+      if reach > middle {
+        cellX *= middle / reach
+        cellY *= middle / reach
+      }
+      let left = max(0, min(last, Int(cellX + middle))), top = max(0, min(last, Int(cellY + middle)))
       let corner = far + (top * Self.farSide + left)
-      let first = corner[0] - place, second = corner[1] - place
-      let third = corner[Self.farSide] - place, fourth = corner[Self.farSide + 1] - place
+      func square(_ ink: SIMD2<Float>) -> Float {
+        let offsetX = ink.x - placeX, offsetY = ink.y - placeY
+        return offsetX * offsetX + offsetY * offsetY
+      }
       return min(
-        min((first * first).sum(), (second * second).sum()), min((third * third).sum(), (fourth * fourth).sum()),
+        min(square(corner[0]), square(corner[1])),
+        min(square(corner[Self.farSide]), square(corner[Self.farSide + 1])),
       ).squareRoot() * step
     }
   }
@@ -223,35 +231,19 @@ extension FitShape {
     )
   }
 
-  /// An area described by the distance to its edge, negative inside, around the middle of `bounds`.
-  init?(bounds: CGRect, distance: (CGPoint) -> CGFloat) {
-    let step = max(bounds.width, bounds.height) / Self.resolution
-    guard step > 0, step.isFinite else { return nil }
-
-    let columns = Int((bounds.width * 1.8 / step).rounded(.up)), rows = Int((bounds.height * 1.8 / step).rounded(.up))
-    let origin = CGPoint(x: -CGFloat(columns - 1) / 2 * step, y: -CGFloat(rows - 1) / 2 * step)
-    let coverage = (0..<rows * columns).map { index in
-      let point = CGPoint(
-        x: bounds.midX + origin.x + CGFloat(index % columns) * step,
-        y: bounds.midY + origin.y + CGFloat(index / columns) * step,
-      )
-      return Float(max(0, min(1, 0.5 - distance(point) / step)))
-    }
-    self.init(coverage: coverage, columns: columns, rows: rows, step: step, origin: origin, colors: [])
-  }
-
   private init?(coverage: [Float], columns: Int, rows: Int, step: CGFloat, origin: CGPoint, colors: [Share]) {
     guard columns > 4, rows > 4, coverage.contains(where: { $0 >= 0.5 }) else { return nil }
 
     samples = Samples(origin: origin, step: step, columns: columns, rows: rows, coverage: coverage)
 
-    var radius: CGFloat = 0
+    var radius: CGFloat = 0, inked = 0
     var core = CGPoint.zero, closest = CGFloat.infinity
     for row in 0..<rows {
       for column in 0..<columns where coverage[row * columns + column] >= 0.5 {
         let point = CGPoint(x: origin.x + CGFloat(column) * step, y: origin.y + CGFloat(row) * step)
         let reach = hypot(point.x, point.y)
         radius = max(radius, reach + step)
+        inked += 1
         if reach < closest { (closest, core) = (reach, point) }
       }
     }
@@ -260,6 +252,7 @@ extension FitShape {
     self.radius = radius
     self.core = core
     self.colors = colors
+    area = CGFloat(inked) * step * step
   }
 
   /// Groups similar pixels and keeps the colors people would name.

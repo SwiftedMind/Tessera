@@ -16,7 +16,8 @@ struct FitInks {
   private let print: VectorGraphic.RGBA
   let lead: VectorGraphic.RGBA
 
-  init(fit: PatternFit, shapes: [[FitShape.Share]]) {
+  /// `areas` is how much of the canvas each shape covers.
+  init(fit: PatternFit, shapes: [[FitShape.Share]], areas: [Double]) {
     self.fit = fit
     self.shapes = shapes
     var choices: [VectorGraphic.RGBA] = []
@@ -33,21 +34,31 @@ struct FitInks {
       return colors.reduce(0) { $0 + ($1.color.difference(to: main) >= Self.readable ? $1.amount : 0) } >= 0.2
     }
     let darkest = choices.min { $0.lightness < $1.lightness }
-    lead = darkest.map { $0.lightness < 0.27 ? $0 : $0.mixed(with: Self.black, 1 - 0.2 / $0.lightness) } ?? Self.black
-    print = choices
+    if case let .color(ink) = fit.ink { lead = ink } else { lead = darkest.map { $0.lightness < 0.27 ? $0 : $0.mixed(
+      with: Self.black,
+      1 - 0.2 / $0.lightness,
+    ) } ?? Self.black }
+    let covered = max(areas.reduce(0, +), 1e-9)
+    let clearest = choices
       .filter { $0.difference(to: fit.ground) >= 0.1 }
       .max { first, second in
         func strength(_ ink: VectorGraphic.RGBA) -> Double {
           let contrast = shapes.map { Self.contrast(ink, $0) }.min() ?? 1
-          // Where shapes use the whole palette already, the rarest color runs into the fewest of them.
-          let lookalikes = shapes.joined().reduce(0) { sum, share in
-            sum + share.amount * max(0, 1 - ink.difference(to: share.color) / 0.2)
+          // Where shapes use the whole palette already, the rarest color leaves the large ones to stand out.
+          let lookalikes = zip(shapes, areas).reduce(0) { sum, shape in
+            sum + shape.1 * shape.0.reduce(0) { $0 + $1.amount * max(0, 1 - ink.difference(to: $1.color) / 0.2) }
           }
-          return min(contrast, 0.2) * 2 + min(ink.difference(to: fit.ground), 0.4)
-            - lookalikes / Double(max(1, shapes.count))
+          // A quiet yellow is brown on a dark ground, where other colors keep glowing.
+          let dulls = contrast < 0.08 && ink.isYellow && fit.ground.lightness < 0.6 ? 0.3 : 0
+          return min(contrast, 0.2) * 2 + min(ink.difference(to: fit.ground), 0.4) - lookalikes / covered - dulls
         }
         return strength(first) < strength(second)
       } ?? fit.ground.mixed(with: fit.ground.lightness > 0.5 ? Self.black : .init(red: 1, green: 1, blue: 1), 0.4)
+    // A shape in the very same color would get lost, so it stays brighter than what runs around it.
+    let isTaken = shapes.contains { colors in
+      colors.first.map { $0.amount > 0.6 && $0.color.difference(to: clearest) < 0.08 } ?? false
+    }
+    print = isTaken ? fit.ground.washed(with: clearest, 0.68) : clearest
     sharedPaper = choices
       .filter { ink in ink.difference(to: fit.ground) >= 0.1 }
       .map { ink in (ink, shapes.map { Self.contrast(ink, $0) }.min() ?? 1) }
@@ -61,13 +72,20 @@ struct FitInks {
   /// The color of one tile. `shape` tells shapes apart and `set` their copies, which mirrored ones share.
   func ink(for colors: [FitShape.Share], shape: Int, set: Int) -> VectorGraphic.RGBA {
     let main = colors.first?.color ?? Self.black
+    switch fit.ink {
+    // The chosen color of glass is the lead's.
+    case _ where fit.look == .glass || fit.look == .grow: break
+    case .automatic: break
+    case .shapes: return main.difference(to: fit.ground) >= 0.08 ? main : tint(of: main)
+    case let .color(ink): return ink
+    }
     switch fit.look {
     case .grow:
       return growsSolid ? main : tint(of: main, 0.42)
     case .echo:
       if main.difference(to: fit.ground) >= 0.12 { return main }
       return best(for: colors, behind: fit.ground) ?? tint(of: main)
-    case .dots, .lines:
+    case .dots, .lines, .connect:
       return print
     case .paper:
       return sharedPaper ?? best(for: colors, behind: fit.ground) ?? tint(of: main)
@@ -93,7 +111,7 @@ struct FitInks {
   private func tint(of color: VectorGraphic.RGBA, _ share: Double = 0.26) -> VectorGraphic.RGBA {
     let paper = fit.ground.lightness
     return color.difference(to: fit.ground) >= 0.12
-      ? fit.ground.mixed(with: color, share)
+      ? fit.ground.washed(with: color, share)
       : fit.ground.mixed(with: paper > 0.5 ? Self.black : .init(red: 1, green: 1, blue: 1), 0.16)
   }
 
@@ -109,6 +127,11 @@ extension VectorGraphic.RGBA {
   /// Perceived lightness, from 0 to 1.
   var lightness: Double { oklab.x }
 
+  var isYellow: Bool {
+    let color = oklab
+    return hypot(color.y, color.z) > 0.08 && (1.0...2.0).contains(atan2(color.z, color.y))
+  }
+
   /// Perceived difference to another color. About 0.02 is just noticeable, and black to white is 1.
   func difference(to other: Self) -> Double {
     let delta = oklab - other.oklab
@@ -120,6 +143,53 @@ extension VectorGraphic.RGBA {
     return Self(
       red: red + (other.red - red) * share, green: green + (other.green - green) * share,
       blue: blue + (other.blue - blue) * share,
+    )
+  }
+
+  /// A thin coat of another color on this one. It stays as rich as real ink would, where plain mixing turns yellow on
+  /// a dark ground into mud.
+  func washed(with ink: Self, _ share: Double) -> Self {
+    let ground = oklab, color = ink.oklab
+    let chroma = hypot(color.y, color.z), quiet = hypot(ground.y, ground.z)
+    // Cream and gray have hardly a color of their own, so they take on the ground's.
+    let vivid = min(1, max(0, chroma - 0.05) / 0.06)
+    guard vivid > 0 else { return mixed(with: ink, share) }
+
+    let lightness = ground.x + (color.x - ground.x) * share
+    var hue = atan2(color.z, color.y)
+    // Dark yellow looks olive, so it leans towards amber the darker it gets.
+    let yellow = 1.75, amber = 0.95
+    if hue > amber, hue < yellow + 0.25 {
+      hue -= (hue - amber) * min(1, max(0, color.x - lightness) / 0.4) * 0.75
+    }
+    var strength = quiet + (chroma - quiet) * share.squareRoot()
+    // Less color where the screen can't show as much.
+    for _ in 0..<12 {
+      let result = Self(oklab: SIMD3(lightness, cos(hue) * strength, sin(hue) * strength))
+      if [result.red, result.green, result.blue].allSatisfy({ (-0.001...1.001).contains($0) }) {
+        return mixed(with: ink, share).mixed(with: result.clamped, vivid)
+      }
+      strength *= 0.9
+    }
+    return mixed(with: ink, share)
+  }
+
+  private var clamped: Self {
+    Self(red: min(1, max(0, red)), green: min(1, max(0, green)), blue: min(1, max(0, blue)))
+  }
+
+  private init(oklab: SIMD3<Double>) {
+    func cube(_ value: Double) -> Double { value * value * value }
+    func encoded(_ value: Double) -> Double {
+      value <= 0.0031308 ? value * 12.92 : 1.055 * pow(value, 1 / 2.4) - 0.055
+    }
+    let l = cube(oklab.x + 0.3963377774 * oklab.y + 0.2158037573 * oklab.z)
+    let m = cube(oklab.x - 0.1055613458 * oklab.y - 0.0638541728 * oklab.z)
+    let s = cube(oklab.x - 0.0894841775 * oklab.y - 1.2914855480 * oklab.z)
+    self.init(
+      red: encoded(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+      green: encoded(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+      blue: encoded(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s),
     )
   }
 

@@ -17,8 +17,16 @@ struct FitField: Sendable {
     var clip: CGRect?
     /// Counts every point as this many points farther away, so a disappearing shape hands its space over gradually.
     var handicap: CGFloat = 0
-    /// How much more a point's distance counts than from other shapes. Large values put the border right at the ink.
-    var weight: CGFloat = 1
+    /// Shared by a shape and its mirrored or turned copies.
+    var set: Int?
+  }
+
+  /// A part of the tile that stays clear. Shapes grow up to its edge.
+  struct Opening: Sendable {
+    /// Rectangles around it.
+    var bounds: [CGRect]
+    /// Points to its edge, negative inside.
+    var distance: @Sendable (CGPoint) -> CGFloat
   }
 
   /// A placement and how many tiles after its original a sample lies. The original's own samples count from zero.
@@ -27,11 +35,11 @@ struct FitField: Sendable {
 
     fileprivate var code: Int32
     var placement: Int { Int(code >> 8) }
-    fileprivate var column: Int { Int(code >> 4 & 15) - 8 }
-    fileprivate var row: Int { Int(code & 15) - 8 }
+    var column: Int { Int(code >> 4 & 15) - 8 }
+    var row: Int { Int(code & 15) - 8 }
 
     fileprivate init(code: Int32) { self.code = code }
-    fileprivate init(placement: Int, column: Int, row: Int) {
+    init(placement: Int, column: Int, row: Int) {
       code = Int32(placement) << 8 | Int32(max(-8, min(7, column)) + 8) << 4 | Int32(max(-8, min(7, row)) + 8)
     }
   }
@@ -49,8 +57,6 @@ struct FitField: Sendable {
   /// Points to the closest ink, negative inside it.
   private(set) var distances: [Float]
   private(set) var owners: [Owner]
-  /// The open samples, counted by their distance.
-  private var open: (counts: [Int], farthest: Float) = ([], 0)
 
   /// The samples around a placement that are closest to it, counted from the first tile.
   fileprivate struct Territory {
@@ -60,19 +66,21 @@ struct FitField: Sendable {
   private var territories: [Territory?] = []
   /// How far after each sample two shapes are equally close, on the way to the next sample in the row and in the
   /// column. Infinite where both samples belong to the same shape.
-  private var crossingsAcross: [Float] = []
-  private var crossingsDown: [Float] = []
+  private(set) var crossingsAcross: [Float] = []
+  private(set) var crossingsDown: [Float] = []
 
   /// About how many samples a whole tile gets.
   static let standardSamples: CGFloat = 360_000
 
+  /// `area` limits the work to a part of the canvas. Only tiles that lie inside it are right.
   init?(
     placements: [Placement], size: CGSize, wraps: Bool, margin: CGFloat, samples: CGFloat = Self.standardSamples,
+    opening: Opening? = nil, in area: FitArea? = nil,
   ) {
     guard !placements.isEmpty, placements.count < 1 << 22, size.width > 0, size.height > 0 else { return nil }
 
-    let area = size.width * size.height
-    let spacing = (area / min(samples, area * 9)).squareRoot()
+    let points = size.width * size.height
+    let spacing = (points / min(samples, points * 9)).squareRoot()
     let border = wraps ? 0 : 3 + Int((margin / spacing).rounded(.up))
     let inner = (
       columns: max(8, Int((size.width / spacing).rounded())),
@@ -89,147 +97,38 @@ struct FitField: Sendable {
     origin = CGPoint(x: (0.5 - CGFloat(border)) * step.width, y: (0.5 - CGFloat(border)) * step.height)
     distances = [Float](repeating: .infinity, count: columns * rows)
     owners = [Owner](repeating: .none, count: columns * rows)
-    findBorders(margins: measure(size: size))
-    open = Self.openSpace(in: distances)
+    findBorders(margins: measure(size: size, opening: opening, in: area))
     territories = Self.territories(of: owners, columns: columns, rows: rows, count: placements.count)
   }
 
-  /// One copy of a placement, in this tile or one next to it.
-  private struct Copy {
-    var shape: FitShape.Reader
-    var owner: Owner
-    var center: SIMD2<Float>
-    var core: SIMD2<Float>
-    /// Turns an offset in the tile into one in the shape.
-    var across: SIMD2<Float>, down: SIMD2<Float>
-    var scale: Float
-    /// The most its distance can change over one point.
-    var slope: Float
-    /// The least its distance changes over one point away from the shape.
-    var rise: Float
-    var handicap: Float
-    var radius: Float
-    /// Smallest and largest corner of the part it is cut to.
-    var clip: (SIMD2<Float>, SIMD2<Float>)?
-
-    @inline(__always)
-    func distance(at point: SIMD2<Float>) -> Float {
-      let offset = point - center
-      let distance = shape.distance(at: across * offset.x + down * offset.y) * scale + handicap
-      guard let clip else { return distance }
-
-      return max(distance, max((clip.0 - point).max(), (point - clip.1).max()))
-    }
-
-    /// The least and the most the distance can be, without looking at the shape.
-    @inline(__always)
-    func estimate(at point: SIMD2<Float>) -> (Float, Float) {
-      let toCenter = point - center, toCore = point - core
-      return (
-        ((toCenter * toCenter).sum().squareRoot() - radius) * rise + handicap,
-        clip == nil ? (toCore * toCore).sum().squareRoot() * slope + handicap : distance(at: point),
-      )
-    }
-  }
-
-  private func copies(in size: CGSize) -> [Copy] {
-    placements.enumerated().flatMap { index, placement -> [Copy] in
-      let scaleX = abs(placement.scaleX), scaleY = abs(placement.scaleY)
-      let cosine = Float(cos(placement.rotation)), sine = Float(sin(placement.rotation))
-      let across = SIMD2(cosine / Float(placement.scaleX), -sine / Float(placement.scaleY))
-      let down = SIMD2(sine / Float(placement.scaleX), cosine / Float(placement.scaleY))
-      let scale = (scaleX * scaleY).squareRoot()
-      let core = placement.core
-      // No point in a repeating tile is farther from this shape than half the tile's diagonal.
-      let reach = placement.radius + hypot(size.width, size.height) / 2
-      func tiles(_ center: CGFloat, _ length: CGFloat) -> ClosedRange<Int> {
-        guard wraps else { return 0...0 }
-
-        let first = max(-7, Int(((-reach - center) / length).rounded(.up)))
-        return first...max(first, min(7, Int(((length + reach - center) / length).rounded(.down))))
-      }
-      return tiles(placement.center.y, size.height).flatMap { row in
-        tiles(placement.center.x, size.width).map { column in
-          let offset = SIMD2(Float(CGFloat(column) * size.width), Float(CGFloat(row) * size.height))
-          return Copy(
-            shape: placement.shape.samples.reader, owner: Owner(placement: index, column: -column, row: -row),
-            center: SIMD2(Float(placement.center.x), Float(placement.center.y)) + offset,
-            core: SIMD2(Float(core.x), Float(core.y)) + offset,
-            across: across, down: down, scale: Float(scale * placement.weight),
-            slope: Float(scale / min(scaleX, scaleY) * placement.weight),
-            rise: Float(min(scaleX, scaleY) / scale * placement.weight), handicap: Float(placement.handicap),
-            radius: Float(placement.radius),
-            clip: placement.clip.map {
-              (SIMD2(Float($0.minX), Float($0.minY)) + offset, SIMD2(Float($0.maxX), Float($0.maxY)) + offset)
-            },
-          )
-        }
-      }
-    }
-  }
-
-  /// Fills in the closest shape everywhere and returns how much closer it is than the next one.
-  ///
-  /// Rules shapes out for whole blocks, then for small cells in them. Few samples have more than two or three left.
-  private mutating func measure(size: CGSize) -> [Float] {
-    let block = 64, cell = 8
-    let columns = columns, rows = rows, copies = copies(in: size)
-    let origin = SIMD2(Float(origin.x), Float(origin.y)), step = SIMD2(Float(step.width), Float(step.height))
-    // One more sample on every side, so both shapes at a border are known on each side of it.
-    let blockReach = (step * step).sum().squareRoot() * (Float(block) / 2 + 1)
-    let cellReach = (step * step).sum().squareRoot() * (Float(cell) / 2 + 1)
+  /// The closest shape everywhere, by ruling out most of them for whole blocks and then for small cells in them.
+  /// Returns how much closer it is than the next one.
+  private mutating func measure(size: CGSize, opening: Opening?, in area: FitArea?) -> [Float] {
+    let columns = columns, rows = rows, step = step, origin = origin
+    let copies = FitCopies(placements, in: size, wraps: wraps)
     var margins = [Float](repeating: .infinity, count: columns * rows)
+    let block = FitCopies.block, across = (columns + block - 1) / block, down = (rows + block - 1) / block
+    let blocks = (0..<across * down).filter { index in
+      guard let area else { return true }
 
+      let frame = CGRect(
+        x: origin.x + CGFloat(index % across * block) * step.width,
+        y: origin.y + CGFloat(index / across * block) * step.height,
+        width: CGFloat(block) * step.width, height: CGFloat(block) * step.height,
+      )
+      return area.touches(frame)
+    }
     distances.withUnsafeMutableBufferPointer { distances in
       owners.withUnsafeMutableBufferPointer { owners in
         margins.withUnsafeMutableBufferPointer { margins in
-          copies.withUnsafeBufferPointer { copies in
-            // Blocks never touch the same samples, so they can fill in at the same time.
-            nonisolated(unsafe) let distances = distances, owners = owners, margins = margins, copies = copies
-            let across = (columns + block - 1) / block, down = (rows + block - 1) / block
-            DispatchQueue.concurrentPerform(iterations: across * down) { index in
-              let left = index % across * block, top = index / across * block
-              let middle = origin + step * (SIMD2(Float(left), Float(top)) + Float(block - 1) / 2)
-              let estimates = copies.map { $0.estimate(at: middle) }
-              let limit = zip(copies, estimates).reduce(Float.infinity) { min($0, $1.1.1 + $1.0.slope * blockReach) }
-              let nearby = copies.indices.filter { estimates[$0].0 - copies[$0].slope * blockReach <= limit }
-
-              var values = [Float](repeating: 0, count: nearby.count)
-              var candidates: [Int] = []
-              candidates.reserveCapacity(nearby.count)
-              for cellTop in stride(from: top, to: min(rows, top + block), by: cell) {
-                for cellLeft in stride(from: left, to: min(columns, left + block), by: cell) {
-                  let middle = origin + step * (SIMD2(Float(cellLeft), Float(cellTop)) + Float(cell - 1) / 2)
-                  var limit = Float.infinity
-                  for (index, copy) in nearby.enumerated() {
-                    values[index] = copies[copy].distance(at: middle)
-                    limit = min(limit, values[index] + copies[copy].slope * cellReach)
-                  }
-                  candidates.removeAll(keepingCapacity: true)
-                  for (index, copy) in nearby.enumerated()
-                    where values[index] - copies[copy].slope * cellReach <= limit { candidates.append(copy) }
-
-                  for row in cellTop..<min(rows, cellTop + cell) {
-                    for column in cellLeft..<min(columns, cellLeft + cell) {
-                      let point = origin + step * SIMD2(Float(column), Float(row))
-                      var closest = Float.infinity, second = Float.infinity, owner = Owner.none
-                      for candidate in candidates {
-                        let distance = copies[candidate].distance(at: point)
-                        if distance < closest {
-                          (second, closest, owner) = (closest, distance, copies[candidate].owner)
-                        } else if distance < second {
-                          second = distance
-                        }
-                      }
-                      let sample = row * columns + column
-                      distances[sample] = closest
-                      owners[sample] = owner
-                      margins[sample] = second - closest
-                    }
-                  }
-                }
-              }
-            }
+          // Blocks never touch the same samples, so they can fill in at the same time.
+          let target = FitCopies.Target(
+            distances: distances.baseAddress!, owners: owners.baseAddress!, margins: margins.baseAddress!,
+            columns: columns, rows: rows, origin: origin, step: step,
+          )
+          DispatchQueue.concurrentPerform(iterations: blocks.count) { index in
+            let left = blocks[index] % across * block, top = blocks[index] / across * block
+            copies.fill(target, left: left, top: top, opening: opening)
           }
         }
       }
@@ -301,12 +200,15 @@ extension FitField {
     var band: CGFloat?
     /// Leaves only a line of this width along the edge. Neighbors draw half of it each where they meet.
     var line: CGFloat?
+    /// How far from a corner its curve starts. Lines keep their outer corners, where they meet a neighbor's.
+    var rounding: CGFloat = 0
   }
 
   /// How far tiles reach to fill a share of the open space.
   func growth(filling amount: Double) -> CGFloat {
     guard amount < 0.9995 else { return .infinity }
 
+    let open = Self.openSpace(in: distances)
     var remaining = Double(open.counts.reduce(0, +)) * amount
     for (index, count) in open.counts.enumerated() {
       if remaining <= Double(count) {
@@ -334,7 +236,8 @@ extension FitField {
   }
 
   /// Outlines for every set of bounds, one per placement, measured from its center in the tile's directions.
-  func outlines(_ bounds: [Bounds]) -> [[CGPath?]] {
+  /// `chosen` leaves out the other placements.
+  func outlines(_ bounds: [Bounds], of chosen: [Bool]? = nil) -> [[CGPath?]] {
     let border = distancesToBorder(within: max(0, bounds.map { $0.inset + ($0.line ?? 0) / 2 }.max() ?? 0))
     let count = placements.count
     var result = [CGPath?](repeating: nil, count: bounds.count * count)
@@ -351,7 +254,7 @@ extension FitField {
             let jobs = zip(placements, territories).map { ($0.center, $1) }
             DispatchQueue.concurrentPerform(iterations: result.count) { index in
               let (center, territory) = jobs[index % count]
-              guard let territory else { return }
+              guard let territory, chosen?[index % count] != false else { return }
 
               result[index] = samples.outline(
                 of: index % count, around: center, in: territory, bounds: bounds[index / count],
@@ -403,7 +306,7 @@ extension FitField {
         column += 1
         let point = CGPoint(x: x, y: y)
         let (distance, owner) = measure(at: point)
-        guard owner != .none, distance > start else { continue }
+        guard placements.indices.contains(owner.placement), distance > start else { continue }
 
         let radius = min(largest * pow((distance - start) / (end - start), 0.75), largest, distance - air)
         guard radius > largest * 0.22 else { continue }
@@ -559,7 +462,7 @@ extension FitField {
       while column < columns {
         let first = column, owner = owners[row * columns + column]
         repeat { column += 1 } while column < columns && owners[row * columns + column] == owner
-        guard owner != .none else { continue }
+        guard owner != .none, owner.placement < count else { continue }
 
         let left = first + owner.column * columns, right = column - 1 + owner.column * columns
         let y = row + owner.row * rows
@@ -645,9 +548,13 @@ private extension FitField {
                 value = min(value, -min(edge - line / 2, growth - distance - line))
               }
               if band > 0 {
-                // Rings are centered one and a half bands from the ink and then every two.
+                // Rings are centered one and a half bands from the ink and then every two. Like ripples they get
+                // thinner
+                // farther out, and where they run into a neighbor's.
                 let ring = max(0, ((distance / band - 1.5) / 2).rounded())
-                value = min(value, band / 2 - abs(distance - band * (1.5 + 2 * ring)))
+                let open = min(1, max(0, border / band - 0.2) / 1.6)
+                let half = band / 2 * max(0.4, 0.92 - 0.14 * ring) * (open * (2 - open)).squareRoot()
+                value = min(value, half - abs(distance - band * (1.5 + 2 * ring)))
               }
               values[row * width + column] = value
             }
@@ -658,7 +565,11 @@ private extension FitField {
         x: origin.x + CGFloat(left) * step.width - center.x, y: origin.y + CGFloat(top) * step.height - center.y,
       )
       return FitContour(values: values, columns: width, rows: height)
-        .path(origin: corner, step: step, smallestArea: max(1, pow(max(0, bounds.inset), 2)))
+        .path(
+          origin: corner, step: step, smallestArea: max(1, pow(max(0, bounds.inset, (bounds.band ?? 0) * 1.3), 2)),
+          rounding: bounds.rounding,
+          roundsOutside: bounds.line == nil,
+        )
     }
   }
 }
