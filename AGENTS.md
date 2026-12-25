@@ -75,13 +75,12 @@ These are the defaults and conventions that keep changes consistent and easy to 
 
 ## Build & test commands
 
-- Follow the shared `swiftedmind-apple` skill. Use MobileBuildMCP with `Tessera.xcworkspace` so package schemes are visible. Check session defaults before building. Use T3’s Device panel and its bound command for simulator interaction, including launches. Keep device IDs local to the session.
+- Follow the shared `swiftedmind-apple` skill. Use `Tessera.xcworkspace` for the iOS demo. Build the Mac library directly with SwiftPM. Check session defaults before building. Use T3’s Device panel and its bound command for simulator interaction, including launches. Keep device IDs local to the session.
 - Build the `Tessera` library on Mac. The `ExampleApp` demo targets iOS only. To override the [profile](.mobilebuildmcp/config.yaml), pass the selected iPhone’s ID with `--simulator-id` or session-only `session_set_defaults`.
 - Use the same derived data folder when resolving packages and building. Keep separate folders for concurrent builds and tests. When tests are requested, use the workspace’s `TesseraTests` scheme.
 
 ```sh
-mobilebuildmcp macos list-schemes --workspace-path Tessera.xcworkspace
-mobilebuildmcp macos build --workspace-path Tessera.xcworkspace --scheme Tessera --derived-data-path .xcode-deriveddata/macos
+swift build -c release
 mobilebuildmcp simulator build --profile iphone-simulator
 mobilebuildmcp simulator test --workspace-path Tessera.xcworkspace --scheme TesseraTests --simulator-id "$SIMULATOR_ID" --derived-data-path .xcode-deriveddata/tesseratests-ios
 ```

@@ -1,7 +1,7 @@
-## [Unreleased]
+## [6.0.0]
 
-### Development
-- Build the Mac library and iOS demo with MobileBuildMCP. The demo uses the iPhone simulator profile.
+### Breaking changes
+- Replace `TesseraConfiguration` with `Pattern`, alpha mask `id:` with `cacheKey:` and grid order `.sequence` with `.rowMajor`. See the [migration guide](https://github.com/SwiftedMind/Tessera/blob/6.0.0/MIGRATION.md) for placement, hit testing and symmetry changes.
 
 ### Added
 - **Read artwork as paths.** `VectorGraphic(tracing:)` returns the paths any SwiftUI view draws, so a client can restyle them. `inkOutline()` and `inkBounds()` give the painted silhouette and its size. `TesseraSnapshot.largestScale` tells how large a snapshot draws its biggest copy, and `symbolViews` which distinct views it shows, for clients that prepare pictures.

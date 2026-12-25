@@ -51,7 +51,7 @@ Tessera is a Swift package for building seamless, repeating patterns from regula
   - [Terminology](#terminology)
   - [Determinism](#determinism)
   - [Performance notes](#performance-notes)
-  - [Migration Guide (3.x → 4.0)](MIGRATION.md)
+  - [Migration Guide](MIGRATION.md)
 - [Tessera app](#tessera-app)
 - [License](#license)
 - [Acknowledgments](#acknowledgments)
@@ -70,7 +70,7 @@ In `Package.swift`:
 
 ```swift
 dependencies: [
-  .package(url: "https://github.com/SwiftedMind/Tessera.git", from: "5.1.0"),
+  .package(url: "https://github.com/SwiftedMind/Tessera.git", from: "6.0.0"),
 ]
 ```
 

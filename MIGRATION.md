@@ -1,5 +1,13 @@
 # Migration Guide
 
+## 5.x → 6.0
+
+- Replace remaining uses of `TesseraConfiguration` with `Pattern`. Pass the placement as a `TesseraPlacement` and use `offset:` for the old `patternOffset:`.
+- Use `cacheKey:` instead of `id:` when creating an alpha mask from a view or image.
+- For grid traversal, replace `.sequence` with `.rowMajor`. The `.sequence` choice strategy for a symbol's children is unchanged.
+- Compare saved patterns that use wallpaper symmetry before replacing exported artwork. Ten symmetry groups now draw corrected copies. Use `requiredCellAspectRatio` to choose compatible cell proportions.
+- Generated symbol hits now include a snapshot-local `placementIndex`. Compare the symbol IDs and layer when testing identity across snapshots. Pinned hits have no placement index.
+
 ## 4.0 → 5.0
 
 Tessera 5.0 introduces native mosaics and a snapshot-first rendering pipeline.
