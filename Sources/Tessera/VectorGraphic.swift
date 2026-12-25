@@ -386,6 +386,17 @@ public struct VectorGraphic: Hashable, Sendable {
     self.anchors = anchors
   }
 
+  /// Reads the paths, colors and letters that `view` draws, so a client can restyle them.
+  ///
+  /// Artwork made of pixels, such as photos and emoji, has no paths to read and returns `nil`. Small differences from
+  /// the view are possible. Exports make their own, exact recording. This takes a few milliseconds, so keep the result.
+  @MainActor
+  public init?(tracing view: some View, colorScheme: ColorScheme = .light) {
+    guard let graphic = ArtworkRecorder.trace(view, colorScheme: colorScheme) else { return nil }
+
+    self = graphic
+  }
+
   /// Returns a recolored copy without modifying geometry.
   public func recolored(using palette: [InkRole: RGBA]) -> Self {
     Self(
@@ -436,7 +447,7 @@ public struct VectorGraphic: Hashable, Sendable {
   }
 
   /// The area this graphic paints, which can reach past `size`.
-  func inkBounds() -> CGRect {
+  public func inkBounds() -> CGRect {
     func bounds(_ element: Element) -> CGRect {
       switch element {
       case let .shape(path, _, _, stroke, _, _):
@@ -456,7 +467,7 @@ public struct VectorGraphic: Hashable, Sendable {
 
   /// Everything this graphic paints as one filled shape, including the width of its lines. Every outer edge winds the
   /// same way, so overlapping outlines can be joined without cancelling each other out.
-  func inkOutline() -> CGPath? {
+  public func inkOutline() -> CGPath? {
     func outline(_ elements: [Element]) -> CGMutablePath {
       let ink = CGMutablePath()
       for element in elements {

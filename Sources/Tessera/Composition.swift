@@ -30,6 +30,8 @@ public struct TesseraOccurrence: Identifiable, Sendable {
   public let layerID: UUID?
   /// Optional directional convex-hull footprint for tight SDF Make Room clearance.
   public let footprint: MotifFootprint?
+  /// What a symbol that changes across placements was drawn with here, or `nil` when every copy looks the same.
+  public let variant: SymbolPlacementContext?
   /// Fraction of a complete repeat occupied by axis-aligned symbol bounds, including overlaps.
   let alignedCoverage: CGFloat
 

@@ -34,6 +34,16 @@ public extension TesseraSnapshot {
     }
   }
 
+  /// Builds each distinct symbol view this snapshot draws, including the variants of symbols that change from place to
+  /// place. A client can use them to prepare costly artwork before the first frame.
+  @MainActor
+  var symbolViews: [@MainActor () -> AnyView] {
+    ([renderModel.baseDrawing] + renderModel.additionalLayers.map(\.drawing)).flatMap { drawing in
+      drawing.symbols.filter { !$0.isInstanceAware }.map { symbol in { AnyView(symbol.makeView()) } }
+        + drawing.variants.map { variant in { AnyView(variant.symbol.makeView(context: variant.context)) } }
+    }
+  }
+
   var baseOffset: CGSize { renderModel.baseOffset }
   var wrapsPlacements: Bool { renderModel.edgeBehavior == .seamlessWrapping }
 

@@ -278,6 +278,11 @@ public extension TesseraSnapshot {
     }
   }
 
+  /// How many times its own size the largest copy is drawn. Pictures of symbols need this many pixels to stay sharp.
+  var largestScale: CGFloat {
+    renderModel.additionalLayers.reduce(renderModel.baseDrawing.largestScale) { max($0, $1.drawing.largestScale) }
+  }
+
   var hasArtworkBorder: Bool {
     renderModel.baseDrawing.border != nil || renderModel.additionalLayers.contains { $0.drawing.border != nil }
   }
