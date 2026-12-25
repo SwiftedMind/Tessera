@@ -110,6 +110,23 @@ extension VectorScene {
     _ snapshot: TesseraSnapshot, colorScheme: ColorScheme, motion: PatternMotion = .still, area: CGRect? = nil,
     isBlended: Bool = true,
   ) {
+    var recorder = MotifRecorder(colorScheme: colorScheme)
+    self.init(snapshot, motion: motion, area: area, isBlended: isBlended, recorder: &recorder)
+  }
+
+  /// Lays `snapshot` out without recording anything. Returns the views still to be read, by motif, and lists every
+  /// copy around the tile, because nobody knows yet how far each one reaches.
+  static func layout(
+    of snapshot: TesseraSnapshot, colorScheme: ColorScheme,
+  ) -> (scene: VectorScene, views: [Int: AnyView])? {
+    var recorder = MotifRecorder(colorScheme: colorScheme, isDeferred: true)
+    return VectorScene(snapshot, motion: .still, area: nil, isBlended: true, recorder: &recorder)
+      .map { ($0, recorder.views) }
+  }
+
+  private init?(
+    _ snapshot: TesseraSnapshot, motion: PatternMotion, area: CGRect?, isBlended: Bool, recorder: inout MotifRecorder,
+  ) {
     let model = snapshot.renderModel
     guard snapshot.size.width > 0, snapshot.size.height > 0,
           !(model.region.isAlphaMask && model.regionRendering == .clipped) else { return nil }
@@ -122,7 +139,6 @@ extension VectorScene {
     layers = []
     let region = model.region.isPolygon && model.regionRendering == .clipped
       ? model.region.clipPath(in: snapshot.size)?.cgPath : nil
-    var recorder = MotifRecorder(colorScheme: colorScheme)
 
     // A clip covers one tile. It repeats along with the copies it cuts.
     func repeated(_ clip: CGPath) -> CGPath {
@@ -309,6 +325,9 @@ private struct MotifRecorder {
   }
 
   let colorScheme: ColorScheme
+  /// Keeps views for later instead of recording them.
+  var isDeferred = false
+  private(set) var views: [Int: AnyView] = [:]
   private(set) var motifs: [VectorScene.Motif] = []
   /// What each motif paints, for skipping copies outside the tile.
   private(set) var bounds: [CGRect] = []
@@ -316,8 +335,9 @@ private struct MotifRecorder {
   private var recorded: [Key: Int?] = [:]
   private var graphics: [VectorGraphic: Int] = [:]
 
-  init(colorScheme: ColorScheme) {
+  init(colorScheme: ColorScheme, isDeferred: Bool = false) {
     self.colorScheme = colorScheme
+    self.isDeferred = isDeferred
   }
 
   mutating func motif(
@@ -330,7 +350,12 @@ private struct MotifRecorder {
 
     let content = view()
     var index: Int?
-    if let graphic = ArtworkRecorder.record(content, colorScheme: colorScheme) {
+    if isDeferred {
+      motifs.append(.graphic(VectorGraphic(size: .zero, elements: [])))
+      bounds.append(CGRect(x: -1e6, y: -1e6, width: 2e6, height: 2e6))
+      index = motifs.count - 1
+      views[motifs.count - 1] = AnyView(content.placementTint(tint))
+    } else if let graphic = ArtworkRecorder.record(content, colorScheme: colorScheme) {
       index = motif(for: graphic, tint: tint)
     } else if let picture = ArtworkRecorder.picture(of: content.placementTint(tint), colorScheme: colorScheme) {
       // Some symbols, such as spacers, deliberately draw nothing.
@@ -358,7 +383,7 @@ private struct MotifRecorder {
     if let known = graphics[graphic] { return known }
 
     motifs.append(.graphic(graphic))
-    bounds.append(graphic.inkBounds())
+    bounds.append(isDeferred ? CGRect(x: -1e6, y: -1e6, width: 2e6, height: 2e6) : graphic.inkBounds())
     graphics[graphic] = motifs.count - 1
     return motifs.count - 1
   }

@@ -46,6 +46,7 @@ Tessera is a Swift package for building seamless, repeating patterns from regula
   - [Snapshot-first rendering](#snapshot-first-rendering)
   - [Patterns that move](#patterns-that-move)
   - [Make room in a repeating pattern](#make-room-in-a-repeating-pattern)
+  - [Travel between patterns](#travel-between-patterns)
   - [Exporting](#exporting)
   - [Collision Shape Editor](#collision-shape-editor)
 - [Reference](#reference)
@@ -759,6 +760,33 @@ let url = try renderer.exportPNG(
 - To follow a boundary with whole shapes, set `composition.includesCenter` to a predicate such as `{ path.contains($0) }`. It receives the final center in output points after movement. This also filters pinned shapes. The output frame still clips at its outer edges.
 - To adjust individual copies, create a `TesseraComposition.Effect(maximumDisplacement:)`. The closure receives all occurrences in draw order, including nearby offscreen copies. Return adjustments keyed by occurrence ID. A custom effect can call another effect’s `adjustments` on a subset of copies and reuse its `maximumDisplacement`. Occurrences expose the original tile position, axis reflections and opacity. Check the symbol and source position as well as the Codable occurrence ID before reusing a selection after regeneration. Translation is limited to the declared distance, rotation is relative and the scale and opacity multipliers are clamped to 0...1. Capture immutable values. Keep the origin unwrapped across periods to maintain the same IDs while panning.
 - Use a rectangular, unclipped snapshot. Finite canvases draw each placement once. Tiles repeat across the output. SwiftUI reuses built-in room adjustments while the geometry and effect stay unchanged. With asynchronous rendering, the preview keeps the last resolved placements and their adjustments together until the next layout is ready. Masked regions, clipped subgrids, mosaics and extra layers throw `TesseraComposition.Error.unsupportedSnapshot`. Invalid geometry and excessive repetition are rejected up front. Measure and draw each symbol inside its own SwiftUI frame, including any visual bleed. Hit testing on the original snapshot continues to use source coordinates.
+
+### Travel between patterns
+
+`PatternTravel` takes every shape of one pattern to its place in another. The two can differ in everything: shapes, counts, colors, layers and the size of the repeat.
+
+```swift
+@State private var reader = TravelReader()
+
+func prepare(_ before: TesseraSnapshot, _ after: TesseraSnapshot) async -> PatternTravel? {
+  guard let old = await reader.scene(of: before),
+        let new = await reader.scene(of: after),
+        let travel = PatternTravel(from: old, to: new),
+        travel.objection() == nil else { return nil }
+  return travel
+}
+
+Canvas { context, size in
+  travel.draw(in: context, size: size, at: progress, pace: .wave(origin: .zero, share: 0.34))
+}
+```
+
+- Draw your own background below it. A journey only moves the shapes.
+- Progress 0 and 1 are exactly the two patterns, and each picture depends on nothing but its progress. Drive it with a clock or a finger, or play it backwards for Undo.
+- To change course, call `interrupted(at:pace:speed:)` and start a new journey from the scene it returns. Shapes carry on at the speed they have.
+- `objection(zoom:)` tells when a crossfade suits a change better, for example when only colors change or a pattern is too fine to follow.
+- Keep one `TravelReader`. It draws each new symbol once on the main thread, one at a time, and does the rest in the background. A pattern it has seen before takes a few milliseconds.
+- `scene(of:)` returns `nil` for artwork that only makes sense in place: connected symbols, Fit, mosaics, masked or clipped regions, and more than 1,500 shapes in one repeat.
 
 ### Exporting
 
