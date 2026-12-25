@@ -48,6 +48,21 @@ public struct PatternTravel: Sendable {
 
   enum Role: Sendable { case travel, split, merge, bloom, fold }
 
+  /// What decides which shape lies on top. Higher ones do.
+  struct Rank: Sendable {
+    var base: Double
+    /// Below the next base. Repeats of a grid differ within it, from top left to bottom right.
+    var spread = 0.0
+
+    /// - Parameter position: Where the repeat is, measured in blocks.
+    func value(at position: Point) -> Double {
+      guard spread > 0 else { return base }
+
+      let place = position.y * 64 + position.x
+      return base + spread * (0.5 + 0.49 * place / (1 + abs(place)))
+    }
+  }
+
   /// The way of one shape. Positions are unit coordinates measured from the center of the repeat.
   struct Track: Sendable {
     var role: Role
@@ -70,8 +85,8 @@ public struct PatternTravel: Sendable {
     var toScale: Point
     var fromOpacity: Double
     var toOpacity: Double
-    var fromRank: Double
-    var toRank: Double
+    var fromRank: Rank
+    var toRank: Rank
     var fromBlend = TesseraBlendMode.normal
     var toBlend = TesseraBlendMode.normal
     var momentum = Point.zero

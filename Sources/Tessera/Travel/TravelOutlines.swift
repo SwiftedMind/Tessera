@@ -151,7 +151,8 @@ enum TravelOutlines {
     let bounds = path.boundingBoxOfPath
     guard !bounds.isNull, !bounds.isEmpty else { return [] }
 
-    let flat = isUnit ? path : path.flattened(threshold: max(0.02, max(bounds.width, bounds.height) * 0.004))
+    let flat = isUnit ? path : path
+      .flattened(threshold: (max(bounds.width, bounds.height) * 0.004).clamped(to: 0.02...0.1))
     var rings: [[Point]] = [], ring: [Point] = []
     func close() {
       while let first = ring.first, let last = ring.last, ring.count > 1,

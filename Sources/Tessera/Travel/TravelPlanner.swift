@@ -28,7 +28,7 @@ struct TravelPlanner {
     var scale: Point
     var opacity: Double
     var blend: TesseraBlendMode
-    var rank: Double
+    var rank: PatternTravel.Rank
     var momentum: Point
   }
 
@@ -99,6 +99,7 @@ struct TravelPlanner {
     var result: [Body] = []
     let total = Double(max(1, scene.bodies.count * columns * rows))
     result.reserveCapacity(Int(total))
+    let bandCount = (scene.bodies.compactMap(\.band).max() ?? 0) + 1
     for body in scene.bodies {
       var angle = body.angle, x = body.scale.x, y = body.scale.y
       if y < 0 { y = -y; x = -x; angle += .pi }
@@ -113,7 +114,11 @@ struct TravelPlanner {
           result.append(Body(
             layer: body.layer, artwork: body.artwork, kind: kinds[ObjectIdentifier(body.artwork), default: 0],
             position: position, angle: angle, scale: Point(x, y), opacity: body.opacity, blend: body.blendMode,
-            rank: Double(body.layer) + Double(result.count) / total, momentum: body.momentum * scene.size / size,
+            rank: body.band.map {
+              // Rows of every repeat go on in the next one.
+              .init(base: Double(body.layer) + Double($0) / Double(bandCount), spread: 1 / Double(bandCount))
+            } ?? .init(base: Double(body.layer) + Double(result.count) / total),
+            momentum: body.momentum * scene.size / size,
           ))
         }
       }
@@ -298,7 +303,7 @@ struct TravelPlanner {
       (track.fromScale, track.toScale) = (own.scale, own.scale)
       (track.fromOpacity, track.toOpacity) = (own.opacity, own.opacity)
       (track.fromBlend, track.toBlend) = (own.blend, own.blend)
-      if role == .merge { track.toRank -= 1e-6 } else { track.fromRank -= 1e-6 }
+      if role == .merge { track.toRank.base -= 1e-6 } else { track.fromRank.base -= 1e-6 }
 
     case .travel, .bloom, .fold:
       let isSame = x.artwork.isSameShape(as: y.artwork) && (x.scale.x > 0) == (y.scale.x > 0)

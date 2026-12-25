@@ -261,6 +261,25 @@ struct PatternTravelTests {
   }
 
   @Test
+  func `Shapes of a grid lie on each other the same way across its edge`() async throws {
+    let scale = AnyView(Circle().fill(LinearGradient(colors: [.white, .indigo], startPoint: .top, endPoint: .bottom))
+      .overlay { Circle().stroke(.black, lineWidth: 3) }.frame(width: 110, height: 110))
+    let old = try await snapshot([scale], columns: 3), new = try await snapshot([scale], columns: 4)
+    let travel = try await travel(old, new)
+    try #expect(difference(travel, at: 0, from: old) < 0.005)
+    try #expect(difference(travel, at: 1, from: new) < 0.005)
+  }
+
+  @Test
+  func `Shapes in the same place are counted once each`() async throws {
+    var scene = try #require(await reader.scene(of: snapshot([flower], columns: 2)))
+    for index in scene.bodies.indices { scene.bodies[index].center = index < 2 ? SIMD2(-40, 0) : SIMD2(40, 0) }
+    let travel = try #require(PatternTravel(from: scene, to: scene))
+    #expect(travel.frame(at: 0).instances.count == 4)
+    #expect(travel.frame(at: 1).instances.count == 4)
+  }
+
+  @Test
   func `Overlapping pieces fade together`() async throws {
     let rings = ZStack {
       Circle().fill(.pink).frame(width: 30, height: 30).offset(x: -6)

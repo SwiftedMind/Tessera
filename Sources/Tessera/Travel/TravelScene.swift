@@ -23,6 +23,8 @@ public struct TravelScene: Sendable {
     var opacity: Double
     /// How it blends with other shapes of its layer.
     var blendMode = TesseraBlendMode.normal
+    /// Shapes of a grid with the same number lie on each other in reading order, even across the edge of the tile.
+    var band: Int?
     /// How far it would get in the time of a whole journey, at the speed it had when an earlier one was cut short.
     var momentum = Point.zero
   }
@@ -254,7 +256,7 @@ extension TravelScene {
         bodies.append(Body(
           layer: index, artwork: artwork, center: center, angle: copy.rotation,
           scale: Point(Double(copy.scaleX), Double(copy.scaleY)) * artwork.radius,
-          opacity: copy.opacity, blendMode: copy.blendMode,
+          opacity: copy.opacity, blendMode: copy.blendMode, band: copy.band,
         ))
       }
     }
@@ -269,7 +271,8 @@ extension TravelScene: Equatable {
       && first.layerOpacities == second.layerOpacities
       && zip(first.bodies, second.bodies).allSatisfy { a, b in
         a.center == b.center && a.angle == b.angle && a.scale == b.scale && a.opacity == b.opacity
-          && a.layer == b.layer && a.blendMode == b.blendMode && a.artwork.looksLike(b.artwork)
+          && a.layer == b.layer && a.blendMode == b.blendMode && a.band == b.band
+          && a.artwork.looksLike(b.artwork)
       }
   }
 }

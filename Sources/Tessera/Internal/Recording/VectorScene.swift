@@ -38,6 +38,8 @@ struct VectorScene {
     var opacity = 1.0
     var blendMode = TesseraBlendMode.normal
     var clip: CGRect?
+    /// The place of its row in a grid that goes on across the edge of the tile. See `gridBands`.
+    var band: Int?
   }
 
   struct Layer {
@@ -311,7 +313,10 @@ extension VectorScene {
 
     return drawing.gridCopies(offsets: wraps).flatMap { copy -> [Copy] in
       if case .pinned = drawing.entries[copy.index] { return wraps.compactMap { placed(copy.index, at: $0) } }
-      return placed(copy.index, at: copy.offset).map { [$0] } ?? []
+      guard var result = placed(copy.index, at: copy.offset) else { return [] }
+
+      result.band = drawing.gridBands[copy.index]
+      return [result]
     }
   }
 }

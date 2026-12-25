@@ -95,11 +95,14 @@ enum TravelMatching {
         if xx == 1, yy == 1, staysPut { continue }
 
         func images(_ sites: [Site], _ lookup: Lookup) -> [Int]? {
-          var images: [Int] = []
+          var images: [Int] = [], isTaken = [Bool](repeating: false, count: sites.count)
           images.reserveCapacity(sites.count)
           for site in sites {
-            guard let image = lookup.find(operation.apply(site.position), kind: site.kind) else { return nil }
+            guard let image = lookup.find(operation.apply(site.position), kind: site.kind),
+                  // Two shapes in one place can't both go to the same one.
+                  !isTaken[image] else { return nil }
 
+            isTaken[image] = true
             images.append(image)
           }
           return images

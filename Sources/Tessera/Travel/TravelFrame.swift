@@ -21,6 +21,8 @@ extension PatternTravel {
     var scale: Point
     var opacity: Double
     var blendMode = TesseraBlendMode.normal
+    /// How far it has moved from its old rank to the new one.
+    var depth = 0.0
   }
 
   struct Front {
@@ -68,21 +70,28 @@ extension PatternTravel {
     instances.reserveCapacity(tracks.count)
     for (index, track) in tracks.enumerated() {
       let time = self.progress(of: track, at: whole, pace: pace)
-      guard let instance = instance(index, track, at: time, whole: whole, size: size) else { continue }
+      guard var instance = instance(index, track, at: time, whole: whole, size: size) else { continue }
 
       let share = Self.ease(time)
-      let depth = switch track.role {
+      instance.depth = switch track.role {
       case .merge: min(1, share * 2)
       case .split: max(0, share * 2 - 1)
       case .travel, .bloom, .fold: share
       }
-      instances.append((track.fromRank + (track.toRank - track.fromRank) * depth, instance))
+      instances.append((rank(of: instance), instance))
     }
     instances.sort { ($0.rank, $0.instance.track) < ($1.rank, $1.instance.track) }
     return Frame(
       size: size, instances: instances.map(\.instance),
       layerOpacities: layerOpacities.map { $0.from + ($0.to - $0.from) * Self.ease(whole) },
     )
+  }
+
+  /// Which shapes lie above and below a repeat of `instance`, `step` blocks away.
+  private func rank(of instance: Instance, step: Point = .zero) -> Double {
+    let track = tracks[instance.track]
+    let from = track.fromRank.value(at: track.from + step), to = track.toRank.value(at: track.to + step)
+    return from + (to - from) * instance.depth
   }
 
   private func instance(_ index: Int, _ track: Track, at time: Double, whole: Double, size: Point) -> Instance? {
@@ -268,9 +277,10 @@ extension PatternTravel {
     let high = Point((size.width / 2 - pan.width) / zoom, (size.height / 2 - pan.height) / zoom)
 
     for shapes in frame.instances.chunked(by: \.layer) {
+      let copies = copies(of: shapes, in: frame, from: low, to: high)
       let opacity = frame.layerOpacities[shapes[shapes.startIndex].layer]
       guard opacity < 1 || shapes.contains(where: { $0.blendMode != .normal }) else {
-        for instance in shapes { draw(instance, of: frame, in: context, from: low, to: high) }
+        for copy in copies { draw(copy, in: context) }
         continue
       }
 
@@ -278,42 +288,57 @@ extension PatternTravel {
       var context = context
       context.opacity = opacity
       context.drawLayer { context in
-        for instance in shapes { draw(instance, of: frame, in: context, from: low, to: high) }
+        for copy in copies { draw(copy, in: context) }
       }
     }
   }
 
-  /// Draws every repeat of a shape that shows between two corners.
-  private func draw(
-    _ instance: Instance,
-    of frame: Frame,
-    in context: GraphicsContext,
-    from low: Point,
-    to high: Point,
-  ) {
-    let reach = max(abs(instance.scale.x), abs(instance.scale.y)) * 1.3
-    func repeats(_ center: Double, _ length: Double, _ low: Double, _ high: Double) -> ClosedRange<Int>? {
-      guard wraps else { return 0...0 }
+  private struct Copy {
+    var instance: Instance
+    var center: Point
+    var rank: Double
+  }
 
-      let first = Int(((low - reach - center) / length).rounded(.up))
-      let last = Int(((high + reach - center) / length).rounded(.down))
-      return first <= last ? first...last : nil
-    }
-    guard let columns = repeats(instance.center.x, frame.size.x, low.x, high.x),
-          let rows = repeats(instance.center.y, frame.size.y, low.y, high.y) else { return }
+  /// Every repeat that shows between two corners, back to front.
+  private func copies(of shapes: ArraySlice<Instance>, in frame: Frame, from low: Point, to high: Point) -> [Copy] {
+    var copies: [Copy] = [], isSpread = false
+    for instance in shapes {
+      let reach = max(abs(instance.scale.x), abs(instance.scale.y)) * 1.3
+      func repeats(_ center: Double, _ length: Double, _ low: Double, _ high: Double) -> ClosedRange<Int>? {
+        guard wraps else { return 0...0 }
 
-    for row in rows {
-      for column in columns {
-        let center = instance.center + Point(Double(column), Double(row)) * frame.size
-        var copy = context
-        copy.translateBy(x: center.x, y: center.y)
-        copy.rotate(by: .radians(instance.angle))
-        copy.scaleBy(x: instance.scale.x, y: instance.scale.y)
-        copy.opacity = instance.opacity
-        copy.blendMode = instance.blendMode.graphicsBlendMode
-        draw(instance, in: copy)
+        let first = Int(((low - reach - center) / length).rounded(.up))
+        let last = Int(((high + reach - center) / length).rounded(.down))
+        return first <= last ? first...last : nil
+      }
+      guard let columns = repeats(instance.center.x, frame.size.x, low.x, high.x),
+            let rows = repeats(instance.center.y, frame.size.y, low.y, high.y) else { continue }
+
+      let track = tracks[instance.track]
+      isSpread = isSpread || track.fromRank.spread > 0 || track.toRank.spread > 0
+      for row in rows {
+        for column in columns {
+          let step = Point(Double(column), Double(row))
+          copies.append(Copy(
+            instance: instance, center: instance.center + step * frame.size, rank: rank(of: instance, step: step),
+          ))
+        }
       }
     }
+    // Everything else already comes in order.
+    if isSpread { copies.sort { ($0.rank, $0.instance.track) < ($1.rank, $1.instance.track) } }
+    return copies
+  }
+
+  private func draw(_ copy: Copy, in context: GraphicsContext) {
+    let instance = copy.instance
+    var context = context
+    context.translateBy(x: copy.center.x, y: copy.center.y)
+    context.rotate(by: .radians(instance.angle))
+    context.scaleBy(x: instance.scale.x, y: instance.scale.y)
+    context.opacity = instance.opacity
+    context.blendMode = instance.blendMode.graphicsBlendMode
+    draw(instance, in: context)
   }
 
   private func draw(_ instance: Instance, in context: GraphicsContext) {
