@@ -7,3 +7,9 @@ sessionDefaultsProfiles:
     simulatorName: iPhone 18 Pro
     useLatestOS: true
     derivedDataPath: ./.xcode-deriveddata/ios
+    extraArgs:
+      - COMPILER_INDEX_STORE_ENABLE=NO
+      - -parallel-testing-enabled
+      - "NO"
+      - -maximum-concurrent-test-simulator-destinations
+      - "1"
