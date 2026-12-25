@@ -80,7 +80,7 @@ enum ArtworkRecorder {
     measure(view) != nil
   }
 
-  private static func measure(_ view: some View) -> CGSize? {
+  static func measure(_ view: some View) -> CGSize? {
     var size = CGSize.zero
     ImageRenderer(content: view).render { drawnSize, _ in size = drawnSize }
     return size.width > 0 && size.height > 0 ? size : nil

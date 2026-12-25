@@ -289,7 +289,7 @@ func imageDifferenceStats(_ lhs: CGImage, _ rhs: CGImage) -> ImageDifferenceStat
   )
 }
 
-private func imagePixelData(_ cgImage: CGImage) -> [UInt8]? {
+func imagePixelData(_ cgImage: CGImage) -> [UInt8]? {
   let width = max(cgImage.width, 1)
   let height = max(cgImage.height, 1)
 

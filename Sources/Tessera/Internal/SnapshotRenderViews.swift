@@ -47,6 +47,7 @@ struct SnapshotStaticCanvasView: View {
   var rendersAsynchronously: Bool
   var debugOverlay: TesseraDebugOverlay
   var symbolEmphasis: SnapshotSymbolEmphasis?
+  var pictures: [LivePictureStore.Layer: LayerPictures] = [:]
 
   var body: some View {
     let renderModel = snapshot.renderModel
@@ -84,6 +85,7 @@ struct SnapshotStaticCanvasView: View {
       showsCollisionShapes: showsCollisionShapes,
       highlightedSymbolIDs: highlightedSymbolIDs,
       symbolEmphasis: symbolEmphasis,
+      pictures: pictures[.base],
     )
     .blendMode(renderModel.baseBlendMode.swiftUIBlendMode)
 
@@ -107,6 +109,7 @@ struct SnapshotStaticCanvasView: View {
                 showsCollisionShapes: showsCollisionShapes,
                 highlightedSymbolIDs: highlightedSymbolIDs,
                 symbolEmphasis: symbolEmphasis,
+                pictures: pictures[.additional(layer.id)],
               )
               .opacity(layer.opacity)
               .blendMode(layer.blendMode.swiftUIBlendMode)
@@ -139,6 +142,7 @@ struct SnapshotStaticCanvasView: View {
                 showsCollisionShapes: showsCollisionShapes,
                 highlightedSymbolIDs: highlightedSymbolIDs,
                 symbolEmphasis: symbolEmphasis,
+                pictures: pictures[.mosaic(mosaic.id)],
               )
 
               if mosaic.rendering.clipsToMask {
@@ -175,6 +179,7 @@ struct SnapshotStaticCanvasView: View {
             showsCollisionShapes: showsCollisionShapes,
             highlightedSymbolIDs: highlightedSymbolIDs,
             symbolEmphasis: symbolEmphasis,
+            pictures: pictures[.pins],
           )
         }
       }
@@ -519,9 +524,11 @@ struct SnapshotLayerDrawing {
   let pinnedSymbols: [PinnedSymbol]
   var entries: [SnapshotRenderEntry]
   let variantCounts: [UUID: Int]
-  let variants: [ResolvedSymbolVariant]
+  private(set) var variants: [ResolvedSymbolVariant]
   let artwork: [UUID: TesseraArtwork]
-  let adaptations: VariantArtwork?
+  private(set) var adaptations: VariantArtwork?
+  /// Whether a motion colors shapes by their place. Variants then stand for colors instead of taking turns.
+  private var colorMoves = false
   /// Variants belong to this immutable drawing. Only a destination using connected ink
   /// pays for resolving the additional style, and it does so once per used bucket.
   @MainActor final class VariantArtwork {
@@ -672,11 +679,11 @@ struct SnapshotLayerDrawing {
 
   /// The artwork an entry draws, including the variant of a symbol that changes across placements.
   func key(for entry: SnapshotRenderEntry) -> SnapshotRenderSymbolKey {
-    guard case let .generated(placement, _) = entry, let count = variantCounts[placement.renderSymbolId] else {
+    guard case let .generated(placement, _) = entry, let bucket = variantBucket(for: placement) else {
       return entry.symbolKey
     }
 
-    return .generatedVariant(placement.renderSymbolId, Self.variantBucket(for: placement, variantCount: count))
+    return .generatedVariant(placement.renderSymbolId, bucket)
   }
 
   func context(for entry: SnapshotRenderEntry) -> SymbolPlacementContext? {
@@ -691,17 +698,93 @@ struct SnapshotLayerDrawing {
     if case .field = artwork[symbolID] { true } else { false }
   }
 
-  static func variantBucket(for placement: SnapshotPlacementDescriptor, variantCount: Int) -> Int {
-    let clampedCount = max(1, variantCount)
-    guard clampedCount > 1 else { return 0 }
+  /// The variant that draws a placement, or `nil` when its symbol looks the same everywhere.
+  func variantBucket(for placement: SnapshotPlacementDescriptor) -> Int? {
+    variantCounts[placement.renderSymbolId].map {
+      Self.variantBucket(for: placement, variantCount: $0, colorMoves: colorMoves)
+    }
+  }
 
+  private static func variantBucket(
+    for placement: SnapshotPlacementDescriptor,
+    variantCount: Int,
+    colorMoves: Bool,
+  ) -> Int {
+    let count = max(1, variantCount)
+    if colorMoves {
+      let steps = VariantSteps(count: count, changesForm: placement.hasMorphField)
+      return steps.bucket(form: placement.morphProgress, color: placement.colorProgress)
+    }
     if placement.hasMorphField {
-      let clampedProgress = max(0, min(1, placement.morphProgress))
-      let rawBucket = Int((clampedProgress * Double(clampedCount - 1)).rounded())
-      return max(0, min(clampedCount - 1, rawBucket))
+      return VariantSteps(form: count, color: 1).bucket(form: placement.morphProgress, color: 0)
     }
 
-    return ((placement.occurrenceIndex % clampedCount) + clampedCount) % clampedCount
+    return ((placement.occurrenceIndex % count) + count) % count
+  }
+
+  /// Splits the variants of a symbol between a change of form and a change of color.
+  struct VariantSteps: Equatable {
+    let form: Int
+    let color: Int
+
+    init(form: Int, color: Int) {
+      self.form = form
+      self.color = color
+    }
+
+    var count: Int { form * color }
+
+    init(count: Int, changesForm: Bool) {
+      form = changesForm ? max(1, Int(Double(count).squareRoot())) : 1
+      color = max(1, count / form)
+    }
+
+    func bucket(form progress: Double, color colorProgress: Double) -> Int {
+      Self.index(of: progress, in: form) + form * Self.index(of: colorProgress, in: color)
+    }
+
+    /// The form and color that stand for a bucket. `nil` where `placement` has none.
+    func context(at bucket: Int, for placement: SnapshotPlacementDescriptor) -> SymbolPlacementContext {
+      SymbolPlacementContext(
+        variantIndex: bucket,
+        morphProgress: placement.hasMorphField ? Self.progress(at: bucket % form, in: form) : nil,
+        colorProgress: placement.hasColorField ? Self.progress(at: bucket / form, in: color) : nil,
+      )
+    }
+
+    private static func index(of progress: Double, in steps: Int) -> Int {
+      Int((max(0, min(1, progress)) * Double(steps - 1)).rounded())
+    }
+
+    private static func progress(at index: Int, in steps: Int) -> Double {
+      steps > 1 ? Double(index) / Double(steps - 1) : 0.5
+    }
+  }
+
+  /// Prepares the variants that placements need after a motion changed their form, color or time.
+  mutating func updateVariants(formMoves: Bool, colorMoves: Bool, time: Double) {
+    guard !variants.isEmpty else { return }
+
+    if formMoves || colorMoves {
+      self.colorMoves = colorMoves
+      variants = symbols.filter(\.isInstanceAware).flatMap { symbol -> [ResolvedSymbolVariant] in
+        // Shapes pass through every variant while they move. One seed keeps their details from jumping.
+        guard let sample = placements.first(where: { $0.renderSymbolId == symbol.id }) else { return [] }
+
+        let steps = colorMoves
+          ? VariantSteps(count: symbol.variantCount, changesForm: sample.hasMorphField)
+          : VariantSteps(form: max(1, symbol.variantCount), color: 1)
+        return (0..<steps.count).map { bucket in
+          var context = steps.context(at: bucket, for: sample)
+          context.seed = sample.instanceSeed
+          context.time = time
+          return ResolvedSymbolVariant(symbol: symbol, bucket: bucket, context: context)
+        }
+      }
+    } else {
+      for index in variants.indices { variants[index].context.time = time }
+    }
+    if adaptations != nil { adaptations = VariantArtwork() }
   }
 
   private static func buildResolvedSymbolVariants(
@@ -720,22 +803,14 @@ struct SnapshotLayerDrawing {
       guard let symbol = instanceAwareByID[placement.renderSymbolId] else { continue }
 
       let count = max(1, symbol.variantCount)
-      let bucket = Self.variantBucket(for: placement, variantCount: count)
+      let bucket = Self.variantBucket(for: placement, variantCount: count, colorMoves: false)
       let key = SnapshotRenderSymbolKey.generatedVariant(symbol.id, bucket)
       guard contextsByKey[key] == nil else { continue }
 
-      let canonicalMorph: Double? = if placement.hasMorphField {
-        count > 1 ? Double(bucket) / Double(count - 1) : 0.5
-      } else {
-        nil
-      }
-      let context = SymbolPlacementContext(
-        variantIndex: bucket,
-        seed: placement.instanceSeed,
-        morphProgress: canonicalMorph,
-        colorProgress: placement.hasColorField ? placement.colorProgress : nil,
-        time: placement.animationTime,
-      )
+      var context = VariantSteps(form: count, color: 1).context(at: bucket, for: placement)
+      context.seed = placement.instanceSeed
+      context.time = placement.animationTime
+      if placement.hasColorField { context.colorProgress = placement.colorProgress }
       contextsByKey[key] = ResolvedSymbolVariant(symbol: symbol, bucket: bucket, context: context)
       orderedKeys.append(key)
     }
@@ -755,6 +830,7 @@ struct SnapshotPlacementCanvasView: View {
   var showsCollisionShapes: Bool
   var highlightedSymbolIDs: Set<UUID>
   var symbolEmphasis: SnapshotSymbolEmphasis?
+  var pictures: LayerPictures?
 
   var composition: TesseraComposition?
   var compositionGeometry: TesseraComposition.GeometryCache?
@@ -807,7 +883,10 @@ struct SnapshotPlacementCanvasView: View {
       )
       let offsets = ShapePlacementWrapping.wrapOffsets(for: drawSize, edgeBehavior: edgeBehavior)
 
-      // Resolve each unique SwiftUI symbol (or active variant bucket) once before the draw loop.
+      // Resolve each unique picture and SwiftUI symbol (or active variant bucket) once before the draw loop.
+      let picturesByKey = (pictures?.pictures ?? [:]).mapValues {
+        (image: context.resolve(Image(decorative: $0.image, scale: 1)), size: $0.size, frame: $0.frame)
+      }
       var resolvedSymbolsByKey: [SnapshotRenderSymbolKey: GraphicsContext.ResolvedSymbol] = [:]
       resolvedSymbolsByKey.reserveCapacity(symbols.count + resolvedInstanceVariants.count + pinnedSymbols.count)
       for symbol in symbols where symbol.isInstanceAware == false {
@@ -841,10 +920,11 @@ struct SnapshotPlacementCanvasView: View {
       }
 
       let copies = drawing.gridCopies(offsets: offsets, visibleBounds: { entry in
+        let key = key(for: entry)
         guard case let .generated(p, _) = entry,
-              let symbol = resolvedSymbolsByKey[drawing.key(for: entry)] else { return .null }
+              let symbolSize = picturesByKey[key]?.size ?? resolvedSymbolsByKey[key]?.size else { return .null }
 
-        let radius = hypot(symbol.size.width, symbol.size.height) * 0.5 * abs(p.scale) * max(
+        let radius = hypot(symbolSize.width, symbolSize.height) * 0.5 * abs(p.scale) * max(
           abs(p.scaleX),
           abs(p.scaleY),
         ) + 2
@@ -860,12 +940,13 @@ struct SnapshotPlacementCanvasView: View {
         let entry = orderedRenderEntries[wrappedGrid ? copies[index].index : index]
         switch entry {
         case let .generated(placedSymbol, _):
-          let vectorSym = vectorSymbolsByID[placedSymbol.renderSymbolId]
-          let resolvedSymbolKey = drawing.key(for: entry)
+          let resolvedSymbolKey = key(for: entry)
+          let picture = picturesByKey[resolvedSymbolKey]
+          let vectorSym = picture == nil ? vectorSymbolsByID[placedSymbol.renderSymbolId] : nil
           let resolvedSymbol = vectorSym == nil ? resolvedSymbolsByKey[resolvedSymbolKey] : nil
-          guard vectorSym != nil || resolvedSymbol != nil else { continue }
+          guard picture != nil || vectorSym != nil || resolvedSymbol != nil else { continue }
 
-          let refSize = vectorSym?.resolvedVectorGraphic()?.size ?? resolvedSymbol?.size ?? .zero
+          let refSize = picture?.size ?? vectorSym?.resolvedVectorGraphic()?.size ?? resolvedSymbol?.size ?? .zero
           let maxAxisScale = abs(placedSymbol.scale) * max(abs(placedSymbol.scaleX), abs(placedSymbol.scaleY))
           let visualHalfDiagonal = hypot(refSize.width, refSize.height) * 0.5 * maxAxisScale + 2
           let baseX = wrappedOffset.width + placedSymbol.position.x
@@ -913,7 +994,9 @@ struct SnapshotPlacementCanvasView: View {
               y: placedSymbol.scale * placedSymbol.scaleY,
             )
             if let tint = placedSymbol.tint { symbolContext.applyPlacementTint(tint) }
-            if let vectorSym {
+            if let picture {
+              symbolContext.draw(picture.image, in: picture.frame)
+            } else if let vectorSym {
               if let graphic = vectorSym.resolvedVectorGraphic(for: placedSymbol.context(in: drawSize)) {
                 graphic.draw(in: &symbolContext)
               }
@@ -927,10 +1010,12 @@ struct SnapshotPlacementCanvasView: View {
             }
           }
         case let .pinned(pinnedSymbol, _):
-          guard let symbol = resolvedSymbolsByKey[entry.symbolKey] else { continue }
+          let picture = picturesByKey[entry.symbolKey]
+          let symbol = resolvedSymbolsByKey[entry.symbolKey]
+          guard let symbolSize = picture?.size ?? symbol?.size else { continue }
 
           let resolvedPosition = pinnedSymbol.resolvedPosition(in: drawSize)
-          let visualHalfDiagonal = hypot(symbol.size.width, symbol.size.height) * 0.5 * abs(pinnedSymbol.scale) + 2
+          let visualHalfDiagonal = hypot(symbolSize.width, symbolSize.height) * 0.5 * abs(pinnedSymbol.scale) + 2
 
           for wrapOffset in offsets {
             if offsets.count > 1 {
@@ -955,7 +1040,11 @@ struct SnapshotPlacementCanvasView: View {
             symbolContext.translateBy(x: resolvedPosition.x, y: resolvedPosition.y)
             symbolContext.rotate(by: pinnedSymbol.rotation)
             symbolContext.scaleBy(x: pinnedSymbol.scale, y: pinnedSymbol.scale)
-            symbolContext.draw(symbol, at: .zero, anchor: .center)
+            if let picture {
+              symbolContext.draw(picture.image, in: picture.frame)
+            } else if let symbol {
+              symbolContext.draw(symbol, at: .zero, anchor: .center)
+            }
 
             if showsCollisionShapes,
                let overlayShape = overlayShapesByPinnedSymbolID[pinnedSymbol.id] {
@@ -965,14 +1054,14 @@ struct SnapshotPlacementCanvasView: View {
         }
       }
     } symbols: {
-      ForEach(symbols.filter { $0.isInstanceAware == false }) { symbol in
+      ForEach(symbols.filter { !$0.isInstanceAware && !hasPicture(.generated($0.id)) }) { symbol in
         renderableSymbolView(
           for: symbol,
           isHighlighted: highlightedRenderSymbolIDs.contains(symbol.id),
         )
         .tag(SnapshotRenderSymbolKey.generated(symbol.id))
       }
-      ForEach(resolvedInstanceVariants) { variant in
+      ForEach(resolvedInstanceVariants.filter { !hasPicture($0.id) }) { variant in
         renderableSymbolVariantView(
           for: variant.symbol,
           context: variant.context,
@@ -980,7 +1069,7 @@ struct SnapshotPlacementCanvasView: View {
         )
         .tag(SnapshotRenderSymbolKey.generatedVariant(variant.symbol.id, variant.bucket))
       }
-      ForEach(pinnedSymbols) { pinnedSymbol in
+      ForEach(pinnedSymbols.filter { !hasPicture(.pinned($0.id)) }) { pinnedSymbol in
         renderablePinnedSymbolView(
           for: pinnedSymbol,
           isHighlighted: highlightedSymbolIDs.contains(pinnedSymbol.id),
@@ -990,6 +1079,13 @@ struct SnapshotPlacementCanvasView: View {
     }
     .frame(width: size.width, height: size.height)
     .clipped()
+  }
+
+  private func hasPicture(_ key: SnapshotRenderSymbolKey) -> Bool { pictures?.pictures[key] != nil }
+
+  private func key(for entry: SnapshotRenderEntry) -> SnapshotRenderSymbolKey {
+    if case let .generated(placement, _) = entry, let key = pictures?.flipBookKey(for: placement) { return key }
+    return drawing.key(for: entry)
   }
 
   @ViewBuilder

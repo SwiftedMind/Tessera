@@ -65,6 +65,10 @@ struct SnapshotFit: Sendable {
   private var atRest: (inks: FitInks, growth: CGFloat, dots: FitField.Dots?)?
   private var inks: FitInks?
 
+  /// How much of the field's samples to measure. Growing tiles takes most of a frame, and at a quarter of the samples a
+  /// few of the thinnest links differ at most.
+  @TaskLocal static var detail: CGFloat = 1
+
   /// Whether tiles fill most of the space. A shape that disappears then hands its space over instead of fading there.
   var interlocks: Bool { fit.amount > 0.7 && fit.look != .connect }
 }
@@ -210,7 +214,7 @@ extension SnapshotFit {
       samples: min(
         FitField.standardSamples * size.width * size.height / max(1, tileSize.width * tileSize.height),
         FitField.standardSamples * 12,
-      ),
+      ) * Self.detail,
     )
     field = keepsField ? current : nil
     guard let field = current else { return }
