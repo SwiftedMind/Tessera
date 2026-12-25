@@ -21,6 +21,11 @@ enum ArtworkRecorder {
     return recording.graphic
   }
 
+  /// The paths `view` draws, without comparing them to the view. For restyling artwork rather than reproducing it.
+  static func trace(_ view: some View, colorScheme: ColorScheme = .light) -> VectorGraphic? {
+    read(view, colorScheme: colorScheme)?.graphic
+  }
+
   /// The filled shape of `view`'s ink, centered on zero. Much faster than `record`, for finding shapes rather
   /// than reproducing colors.
   static func outline(of view: some View) -> CGPath? {

@@ -550,6 +550,10 @@ struct SnapshotLayerDrawing {
   /// existing depth, including pins interleaved with generated content.
   let gridBands: [Int]
 
+  var largestScale: CGFloat {
+    placements.reduce(0) { max($0, abs($1.scale) * max(abs($1.scaleX), abs($1.scaleY))) }
+  }
+
   static func gridBands(for entries: [SnapshotRenderEntry]) -> [Int] {
     guard entries.contains(where: { if case let .generated(p, _) = $0 { p.isGridCell } else { false } })
     else { return [] }
@@ -671,6 +675,13 @@ struct SnapshotLayerDrawing {
     }
 
     return .generatedVariant(placement.renderSymbolId, Self.variantBucket(for: placement, variantCount: count))
+  }
+
+  func context(for entry: SnapshotRenderEntry) -> SymbolPlacementContext? {
+    guard !variants.isEmpty else { return nil }
+
+    let key = key(for: entry)
+    return variants.first { $0.id == key }?.context
   }
 
   /// Whether a symbol is an unbroken background rather than a shape of its own.

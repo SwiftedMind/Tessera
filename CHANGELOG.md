@@ -4,9 +4,10 @@
 - Build the Mac library and iOS demo with MobileBuildMCP. The demo uses the iPhone simulator profile.
 
 ### Added
+- **Read artwork as paths.** `VectorGraphic(tracing:)` returns the paths any SwiftUI view draws, so a client can restyle them. `inkOutline()` and `inkBounds()` give the painted silhouette and its size. `TesseraSnapshot.largestScale` tells how large a snapshot draws its biggest copy, and `symbolViews` which distinct views it shows, for clients that prepare pictures.
 - **Fit.** `Pattern.fit` grows the space around every shape into a tile, from a loose outline to shapes that interlock completely. Choose cut paper, spreading ink, stained glass, echoing outlines, or a dot screen or lines between the shapes. It works with every placement and symmetry, keeps an even gap, leaves the artwork as drawn and follows edits, compositions and vector exports. Where Make Room moves shapes, tiles grow again and close around the cleared area. `refitted(_:)` changes tiles without placing shapes again, fast enough for a slider.
 - Limit scale and rotation fields to selected leaf symbols in organic, grid and lattice placements.
-- **Individual placements.** Read the original position, collider area and displayed center of a generated shape. Move, scale, turn, tint, copy and replace individual placements across repeats, compositions and exports.
+- **Individual placements.** Read the original position, collider area, variant and displayed center of a generated shape. Move, scale, turn, tint, copy and replace individual placements across repeats, compositions and exports.
 - **Symmetric copies.** `BasePlacement.symmetryCopy` tells which placements are copies of one motif and carries a movement from one to the others, so an edit can keep the layout symmetric.
 - **Stable weighted choices.** Opt in to independent scores at each site so changing one weight keeps the other shapes in the same relative order.
 - **Lattice rhythms.** Arrange independently chosen motifs in clusters, currents, bouquets, constellations or drifting rows. Use the same sites for illustrations and final placement.

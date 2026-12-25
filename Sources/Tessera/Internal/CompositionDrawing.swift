@@ -60,7 +60,7 @@ extension TesseraComposition {
       sizes[index].map {
         Source(
           entries[index], size: $0, tileRadius: tiles[index]?.radius ?? 0, composition: self,
-          leavesByID: leavesByID,
+          leavesByID: leavesByID, variant: snapshot.renderModel.baseDrawing.context(for: entries[index]),
         )
       }
     }
@@ -278,6 +278,7 @@ extension TesseraComposition {
               isPinned: source.isPinned,
               layerID: nil,
               footprint: source.footprint,
+              variant: source.variant,
               alignedCoverage: coverage,
             ))
           }
@@ -309,6 +310,7 @@ extension TesseraComposition {
     let tint: Color.Resolved?
     let blendMode: TesseraBlendMode
     let footprint: MotifFootprint?
+    let variant: SymbolPlacementContext?
     let radius: CGFloat
 
     init(
@@ -317,7 +319,9 @@ extension TesseraComposition {
       tileRadius: CGFloat,
       composition: TesseraComposition,
       leavesByID: [UUID: Symbol],
+      variant: SymbolPlacementContext?,
     ) {
+      self.variant = variant
       switch entry {
       case let .generated(placement, _):
         let offset = composition.snapshot.renderModel.baseOffset
