@@ -124,16 +124,16 @@ private func centeredSquareRenderer(id: UUID, offset: CGSize = .zero) -> Tessera
     mode: .canvas(size: snapshotSize, edgeBehavior: .finite),
   )
 
-  #expect(snapshot.symbolHit(at: CGPoint(x: 50, y: 50)) == TesseraSymbolHit(
-    symbolID: upperSymbolID,
-    placedSymbolID: upperSymbolID,
-    layer: .patternLayer(upperLayerID),
-  ))
-  #expect(snapshot.symbolHit(at: CGPoint(x: 65, y: 50)) == TesseraSymbolHit(
-    symbolID: baseID,
-    placedSymbolID: baseID,
-    layer: .base,
-  ))
+  let upperHit = try #require(snapshot.symbolHit(at: CGPoint(x: 50, y: 50)))
+  #expect(upperHit.symbolID == upperSymbolID)
+  #expect(upperHit.placedSymbolID == upperSymbolID)
+  #expect(upperHit.layer == .patternLayer(upperLayerID))
+  #expect(upperHit.placementIndex == 0)
+  let baseHit = try #require(snapshot.symbolHit(at: CGPoint(x: 65, y: 50)))
+  #expect(baseHit.symbolID == baseID)
+  #expect(baseHit.placedSymbolID == baseID)
+  #expect(baseHit.layer == .base)
+  #expect(baseHit.placementIndex == 0)
 }
 
 @Test func `symbol hit reports the placed choice symbol and the drawn leaf`() async throws {
@@ -145,10 +145,10 @@ private func centeredSquareRenderer(id: UUID, offset: CGSize = .zero) -> Tessera
     mode: .canvas(size: snapshotSize, edgeBehavior: .finite),
   )
 
-  #expect(snapshot.symbolHit(at: CGPoint(x: 50, y: 50)) == TesseraSymbolHit(
-    symbolID: leafID,
-    placedSymbolID: choiceID,
-    layer: .base,
-  ))
+  let choiceHit = try #require(snapshot.symbolHit(at: CGPoint(x: 50, y: 50)))
+  #expect(choiceHit.symbolID == leafID)
+  #expect(choiceHit.placedSymbolID == choiceID)
+  #expect(choiceHit.layer == .base)
+  #expect(choiceHit.placementIndex == 0)
   #expect(snapshot.hitTest(CGPoint(x: 50, y: 50)) == leafID)
 }

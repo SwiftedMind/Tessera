@@ -256,9 +256,9 @@ import Testing
   #expect(sharedFirst.map(\.position) == [CGPoint(x: 60, y: 20), CGPoint(x: 100, y: 20)])
 }
 
-@Test func fixedGridPlacementKeepsPartiallyVisibleCellsEvenWhenSymbolDoesNotReachCanvas() async throws {
-  let symbol = ShapePlacementEngine.PlacementSymbolDescriptor(
-    id: UUID(uuidString: "00000000-0000-0000-0000-000000000092")!,
+@Test func `fixed grid placement keeps only symbols that intersect the finite canvas`() throws {
+  let symbol = try ShapePlacementEngine.PlacementSymbolDescriptor(
+    id: #require(UUID(uuidString: "00000000-0000-0000-0000-000000000092")),
     weight: 1,
     allowedRotationRangeDegrees: 0...0,
     resolvedScaleRange: 1...1,
@@ -280,10 +280,12 @@ import Testing
     ),
   )
 
-  #expect(placed.count == 9)
-  #expect(placed.contains { $0.position == CGPoint(x: -5, y: -10) })
-  #expect(placed.contains { $0.position == CGPoint(x: -5, y: 70) })
-  #expect(placed.contains { $0.position == CGPoint(x: 75, y: 70) })
+  // The left column and top row have visible cells, but their symbols miss the canvas.
+  // The bottom row is centered on the edge, so half of each circle is visible.
+  #expect(placed.map(\.position) == [
+    CGPoint(x: 35, y: 30), CGPoint(x: 75, y: 30),
+    CGPoint(x: 35, y: 70), CGPoint(x: 75, y: 70),
+  ])
 }
 
 @Test func gridWeightedChoiceIsDeterministicForSameSeedAndVariesAcrossSeeds() async throws {
