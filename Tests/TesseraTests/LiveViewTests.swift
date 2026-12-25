@@ -182,7 +182,89 @@ struct LiveViewTests {
     #expect(wide.image.colorSpace?.name == CGColorSpace.extendedSRGB)
   }
 
+  @Test
+  func `Shapes of a wrapped grid stay while their pictures are missing`() async throws {
+    let frame = try await grid([.parametric { Self.dot(radius: 3 + 6 * ($0.morphProgress ?? 0)) }])
+      .at(time: 0.3, motion: .bloomWave())
+    let store = LivePictureStore()
+    store.prepare(for: frame, in: environment, within: .zero)
+    #expect(store.pictureCount == 0)
+    #expect(store.pictures[.base]?.flipBooks.isEmpty == false)
+    #expect(try imagesArePixelEqual(
+      image(TesseraSnapshotView(snapshot: frame)),
+      image(TesseraSnapshotView(snapshot: frame, pictures: store.pictures)),
+    ))
+  }
+
+  @Test(arguments: [true, false])
+  func `Pictures follow a change of motion from its first frame on`(isVector: Bool) async throws {
+    let symbol = isVector ? Symbol.parametric { Self.dot(radius: 3 + 6 * ($0.morphProgress ?? 0)) }
+      : Symbol(collider: .shape(.circle(center: .zero, radius: 10)), variantCount: 25) { context in
+        Circle().fill(Color(red: context.colorProgress ?? 0, green: 0.3, blue: 0.5))
+          .frame(width: 6 + 14 * (context.morphProgress ?? 0), height: 20)
+      }
+    let still = try await grid([symbol])
+    let store = LivePictureStore()
+    for motion in [PatternMotion.sway(), .bloomWave(), .composite([.bloomWave(), .colorTide()]), .sway()] {
+      let frame = still.at(time: 0.3, motion: motion)
+      let exact = try image(TesseraSnapshotView(snapshot: frame))
+      let count = store.pictureCount
+      #expect(try share(ofPixelsIn: image(TesseraSnapshotView(snapshot: frame, pictures: store.pictures)),
+                        missingFrom: exact) < 0.0005, "first frame of \(motion)")
+      #expect(prepare(store, for: frame) > count)
+      #expect(try share(ofPixelsIn: image(TesseraSnapshotView(snapshot: frame, pictures: store.pictures)),
+                        missingFrom: exact) < 0.0005, "\(motion)")
+    }
+  }
+
+  @Test
+  func `Pictures of a single layer stay within the memory limit`() async throws {
+    let frame = try await Scene.form.snapshot(size: Self.size).at(time: 0.3, motion: Scene.form.motion)
+    let limit = 400_000
+    let store = LivePictureStore(maximumBytes: limit)
+    store.prepare(for: frame, scale: 4)
+
+    let pictures = try #require(store.pictures[.base]?.pictures)
+    let bytes = pictures.values.reduce(0) { $0 + $1.image.bytesPerRow * $1.image.height }
+    #expect(!pictures.isEmpty && bytes <= limit, "\(pictures.count) pictures, \(bytes) bytes")
+    #expect(try share(
+      ofPixelsIn: image(TesseraSnapshotView(snapshot: frame, pictures: store.pictures)),
+      missingFrom: image(TesseraSnapshotView(snapshot: frame)),
+    ) < 0.0005)
+  }
+
+  @Test
+  func `Pictures have the size the artwork takes in its surroundings`() async throws {
+    let frame = try await grid([Symbol(collider: .shape(.circle(center: .zero, radius: 15))) { Caption() }])
+      .at(time: 0.3, motion: .sway())
+    var environment = environment
+    environment.dynamicTypeSize = .accessibility3
+    let store = LivePictureStore()
+    store.prepare(for: frame, in: environment, within: .seconds(60))
+    #expect(store.pictureCount == 1)
+    #expect(try share(
+      ofPixelsIn: image(TesseraSnapshotView(snapshot: frame, pictures: store.pictures)
+        .environment(\.dynamicTypeSize, .accessibility3)),
+      missingFrom: image(TesseraSnapshotView(snapshot: frame).environment(\.dynamicTypeSize, .accessibility3)),
+    ) < 0.0005)
+  }
+
   // MARK: - Helpers
+
+  /// Text that grows with the reader's setting, which the Mac's own fonts don't.
+  private struct Caption: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+      Text(verbatim: "Two words").font(.system(size: typeSize.isAccessibilitySize ? 9 : 4))
+    }
+  }
+
+  private var environment: EnvironmentValues {
+    var environment = EnvironmentValues()
+    environment.displayScale = 2
+    return environment
+  }
 
   enum Scene: String, CaseIterable, Sendable {
     case plain
@@ -215,8 +297,6 @@ struct LiveViewTests {
   }
 
   private func prepare(_ store: LivePictureStore, for snapshot: TesseraSnapshot, zoom: CGFloat = 1) -> Int {
-    var environment = EnvironmentValues()
-    environment.displayScale = 2
     var idle = 0
     while idle < 3 {
       let count = store.pictureCount

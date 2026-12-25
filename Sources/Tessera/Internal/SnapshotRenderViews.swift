@@ -837,6 +837,8 @@ struct SnapshotPlacementCanvasView: View {
 
   var body: some View {
     let _ = compositionGeometry?.signal.revision
+    // The first frame of another motion comes before its pictures.
+    let pictures = pictures?.matching(drawing)
     let symbols = drawing.symbols
     let placements = drawing.placements
     let pinnedSymbols = drawing.pinnedSymbols
@@ -920,9 +922,10 @@ struct SnapshotPlacementCanvasView: View {
       }
 
       let copies = drawing.gridCopies(offsets: offsets, visibleBounds: { entry in
-        let key = key(for: entry)
         guard case let .generated(p, _) = entry,
-              let symbolSize = picturesByKey[key]?.size ?? resolvedSymbolsByKey[key]?.size else { return .null }
+              let symbolSize = picturesByKey[key(for: entry, in: pictures)]?.size
+              // Shapes without a picture are drawn as usual.
+              ?? resolvedSymbolsByKey[drawing.key(for: entry)]?.size else { return .null }
 
         let radius = hypot(symbolSize.width, symbolSize.height) * 0.5 * abs(p.scale) * max(
           abs(p.scaleX),
@@ -940,7 +943,7 @@ struct SnapshotPlacementCanvasView: View {
         let entry = orderedRenderEntries[wrappedGrid ? copies[index].index : index]
         switch entry {
         case let .generated(placedSymbol, _):
-          let resolvedSymbolKey = key(for: entry)
+          let resolvedSymbolKey = key(for: entry, in: pictures)
           let picture = picturesByKey[resolvedSymbolKey]
           let vectorSym = picture == nil ? vectorSymbolsByID[placedSymbol.renderSymbolId] : nil
           let resolvedSymbol = vectorSym == nil ? resolvedSymbolsByKey[resolvedSymbolKey] : nil
@@ -1054,14 +1057,14 @@ struct SnapshotPlacementCanvasView: View {
         }
       }
     } symbols: {
-      ForEach(symbols.filter { !$0.isInstanceAware && !hasPicture(.generated($0.id)) }) { symbol in
+      ForEach(symbols.filter { !$0.isInstanceAware && pictures?.pictures[.generated($0.id)] == nil }) { symbol in
         renderableSymbolView(
           for: symbol,
           isHighlighted: highlightedRenderSymbolIDs.contains(symbol.id),
         )
         .tag(SnapshotRenderSymbolKey.generated(symbol.id))
       }
-      ForEach(resolvedInstanceVariants.filter { !hasPicture($0.id) }) { variant in
+      ForEach(resolvedInstanceVariants.filter { pictures?.pictures[$0.id] == nil }) { variant in
         renderableSymbolVariantView(
           for: variant.symbol,
           context: variant.context,
@@ -1069,7 +1072,7 @@ struct SnapshotPlacementCanvasView: View {
         )
         .tag(SnapshotRenderSymbolKey.generatedVariant(variant.symbol.id, variant.bucket))
       }
-      ForEach(pinnedSymbols.filter { !hasPicture(.pinned($0.id)) }) { pinnedSymbol in
+      ForEach(pinnedSymbols.filter { pictures?.pictures[.pinned($0.id)] == nil }) { pinnedSymbol in
         renderablePinnedSymbolView(
           for: pinnedSymbol,
           isHighlighted: highlightedSymbolIDs.contains(pinnedSymbol.id),
@@ -1081,9 +1084,7 @@ struct SnapshotPlacementCanvasView: View {
     .clipped()
   }
 
-  private func hasPicture(_ key: SnapshotRenderSymbolKey) -> Bool { pictures?.pictures[key] != nil }
-
-  private func key(for entry: SnapshotRenderEntry) -> SnapshotRenderSymbolKey {
+  private func key(for entry: SnapshotRenderEntry, in pictures: LayerPictures?) -> SnapshotRenderSymbolKey {
     if case let .generated(placement, _) = entry, let key = pictures?.flipBookKey(for: placement) { return key }
     return drawing.key(for: entry)
   }

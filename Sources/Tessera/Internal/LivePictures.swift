@@ -18,15 +18,62 @@ struct LayerPictures {
 
   var pictures: [SnapshotRenderSymbolKey: Picture] = [:]
   /// Parametric artwork that depends on nothing but its form and color, pictured at even steps of both.
-  var flipBooks: [UUID: SnapshotLayerDrawing.VariantSteps] = [:]
+  var flipBooks: [UUID: FlipBook] = [:]
+  /// What each pictured variant stands for. Another motion gives the same key another form or color.
+  var variants: [SnapshotRenderSymbolKey: SymbolPlacementContext] = [:]
 
-  /// The step of a flip book that comes closest to a placement.
-  func flipBookKey(for placement: SnapshotPlacementDescriptor) -> SnapshotRenderSymbolKey? {
-    flipBooks[placement.renderSymbolId].map {
-      .generatedVariant(
-        placement.renderSymbolId, $0.bucket(form: placement.morphProgress, color: placement.colorProgress),
-      )
+  struct FlipBook: Equatable {
+    let changesForm: Bool
+    let changesColor: Bool
+
+    var steps: SnapshotLayerDrawing.VariantSteps {
+      let count = LivePictureStore.flipBookSteps
+      return switch (changesForm, changesColor) {
+      case (true, true): .init(form: count / 2, color: count / 2)
+      case (true, false): .init(form: count, color: 1)
+      case (false, true): .init(form: 1, color: count)
+      case (false, false): .init(form: 1, color: 1)
+      }
     }
+
+    init(for placement: SnapshotPlacementDescriptor) {
+      changesForm = placement.hasMorphField
+      changesColor = placement.hasColorField
+    }
+  }
+
+  /// The step of a flip book that comes closest to a placement. `nil` when the book was made for another motion.
+  func flipBookKey(for placement: SnapshotPlacementDescriptor) -> SnapshotRenderSymbolKey? {
+    guard let book = flipBooks[placement.renderSymbolId], book == FlipBook(for: placement) else { return nil }
+
+    return .generatedVariant(
+      placement.renderSymbolId, book.steps.bucket(form: placement.morphProgress, color: placement.colorProgress),
+    )
+  }
+
+  /// Without the pictures of variants that look different in `drawing`.
+  func matching(_ drawing: SnapshotLayerDrawing) -> LayerPictures {
+    guard !variants.isEmpty else { return self }
+
+    var matching = self
+    for variant in drawing.variants {
+      if let known = variants[variant.id], known != variant.stillContext { matching.forget(variant.id) }
+    }
+    return matching
+  }
+
+  mutating func forget(_ key: SnapshotRenderSymbolKey) {
+    pictures[key] = nil
+    variants[key] = nil
+  }
+}
+
+private extension SnapshotLayerDrawing.ResolvedSymbolVariant {
+  /// The context without its time, which changes with every frame. Artwork that reads it is never pictured.
+  var stillContext: SymbolPlacementContext {
+    var context = context
+    context.time = 0
+    return context
   }
 }
 
@@ -62,9 +109,24 @@ final class LivePictureStore {
     var frames: [SnapshotRenderSymbolKey: CGSize] = [:]
     /// Artwork that has to be drawn every time.
     var liveSymbols: Set<UUID> = []
-    /// Nothing is left to do for as many variants, while the largest shape needs this many pixels per point.
-    var settled: (pixelsPerPoint: ClosedRange<CGFloat>, variants: Int)?
+    /// Nothing is left to do for these forms and colors, while the largest shape needs this many pixels per point.
+    var settled: (pixelsPerPoint: ClosedRange<CGFloat>, artwork: ChangingArtwork)?
     var checkedSymbols: Set<UUID> = []
+  }
+
+  /// The forms and colors a motion gives to artwork that changes.
+  private struct ChangingArtwork: Equatable {
+    let books: [UUID: LayerPictures.FlipBook]
+    let variants: [SymbolPlacementContext]
+
+    init(_ drawing: SnapshotLayerDrawing) {
+      books = drawing.symbols.reduce(into: [:]) { books, symbol in
+        guard symbol.hasVectorGraphic, symbol.staticVectorGraphic == nil else { return }
+
+        books[symbol.id] = drawing.placements.first { $0.renderSymbolId == symbol.id }.map(LayerPictures.FlipBook.init)
+      }
+      variants = drawing.variants.map(\.stillContext)
+    }
   }
 
   fileprivate struct Request {
@@ -72,11 +134,10 @@ final class LivePictureStore {
     let scale: CGFloat
     /// The artwork, centered in the given area.
     let content: (_ frame: CGSize, _ area: CGSize) -> AnyView
-    let measure: () -> CGSize?
+    let measure: (EnvironmentValues) -> CGSize?
   }
 
   static let longestSide: CGFloat = 1024
-  static let maximumBytes = 128 << 20
   /// Main thread time spent on pictures in one frame, unless a single one takes longer.
   static let timePerFrame = Duration.milliseconds(3)
   nonisolated static let flipBookSteps = 24
@@ -88,12 +149,16 @@ final class LivePictureStore {
   private var entries: [Layer: Entry] = [:]
   private var appearance: Appearance?
   private(set) var pictureCount = 0
+  /// Memory for the pictures of all layers together.
+  private let maximumBytes: Int
+
+  init(maximumBytes: Int = 128 << 20) { self.maximumBytes = maximumBytes }
 
   var pictures: [Layer: LayerPictures] { entries.mapValues(\.pictures) }
 
-  private var bytes: Int {
-    entries.values
-      .reduce(0) { $0 + $1.pictures.pictures.values.reduce(0) { $0 + $1.image.bytesPerRow * $1.image.height } }
+  /// Memory the pictures of all layers take, with `entry` in place of what `layer` had before.
+  private func bytes(with entry: Entry, in layer: Layer) -> Int {
+    entries.reduce(entry.pictures.bytes) { $0 + ($1.key == layer ? 0 : $1.value.pictures.bytes) }
   }
 
   /// Pictures what `snapshot` draws and has no sharp picture yet. Stops after `time` and goes on with the next frame.
@@ -121,8 +186,8 @@ final class LivePictureStore {
           ? $0 : nil
       } ?? Entry(symbols: drawing.sourceSymbols, pins: drawing.pinnedSymbols)
       let needed = drawing.largestScale * environment.displayScale * zoom
-      if let settled = entry.settled, settled.variants == drawing.variants.count,
-         settled.pixelsPerPoint.contains(needed) { continue }
+      let artwork = ChangingArtwork(drawing)
+      if let settled = entry.settled, settled.artwork == artwork, settled.pixelsPerPoint.contains(needed) { continue }
       entry.settled = nil
       defer { entries[layer] = entry }
 
@@ -130,13 +195,19 @@ final class LivePictureStore {
       for request in requests {
         guard isWithinTime else { return }
 
-        picture(request, pixelsPerPoint: environment.displayScale * zoom, environment: environment, in: &entry)
+        picture(
+          request,
+          pixelsPerPoint: environment.displayScale * zoom,
+          environment: environment,
+          in: &entry,
+          of: layer,
+        )
       }
       let sharpness = requests.map { entry.pictures.pictures[$0.key]?.pixelsPerPoint }
       let highest = (sharpness.compactMap(\.self).min() ?? needed) * Self.sharpEnough
       // Shapes too large for a picture may get one as soon as they are smaller.
       let lowest = sharpness.contains(nil) ? needed * 0.9 : (sharpness.compactMap(\.self).max() ?? 0) / Self.tooSharp
-      entry.settled = (min(lowest, needed)...max(highest, needed), drawing.variants.count)
+      entry.settled = (min(lowest, needed)...max(highest, needed), artwork)
     }
   }
 
@@ -163,11 +234,20 @@ final class LivePictureStore {
         requests.append(.view(key: .generated(symbol.id), scale: scale) { AnyView(symbol.makeView()) })
       }
     }
+    for variant in drawing.variants {
+      let context = variant.stillContext
+      if let known = entry.pictures.variants[variant.id], known != context {
+        entry.pictures.forget(variant.id)
+        entry.frames[variant.id] = nil
+        entry.checkedSymbols.remove(variant.symbol.id)
+      }
+    }
     for variant in drawing.variants where !entry.liveSymbols.contains(variant.symbol.id) {
       if entry.checkedSymbols.insert(variant.symbol.id).inserted, changesWithTime(variant, environment: environment) {
         entry.liveSymbols.insert(variant.symbol.id)
         continue
       }
+      entry.pictures.variants[variant.id] = variant.stillContext
       requests.append(.view(key: variant.id, scale: scale) {
         AnyView(variant.symbol.makeView(context: variant.context))
       })
@@ -184,13 +264,7 @@ final class LivePictureStore {
   ) -> [Request] {
     guard let sample = drawing.placements.first(where: { $0.renderSymbolId == symbol.id }) else { return [] }
 
-    let count = Self.flipBookSteps
-    let steps: SnapshotLayerDrawing.VariantSteps = switch (sample.hasMorphField, sample.hasColorField) {
-    case (true, true): .init(form: count / 2, color: count / 2)
-    case (true, false): .init(form: count, color: 1)
-    case (false, true): .init(form: 1, color: count)
-    case (false, false): .init(form: 1, color: 1)
-    }
+    let book = LayerPictures.FlipBook(for: sample), steps = book.steps
     func graphic(at step: Int, elsewhere: Bool = false) -> VectorGraphic? {
       var context = steps.context(at: step, for: sample)
       context.variantIndex = 0
@@ -202,17 +276,19 @@ final class LivePictureStore {
       }
       return symbol.resolvedVectorGraphic(for: context)
     }
-    if entry.pictures.flipBooks[symbol.id] != steps {
+    if entry.pictures.flipBooks[symbol.id] != book {
       guard [steps.count / 3, steps.count - 1].allSatisfy({ graphic(at: $0) == graphic(at: $0, elsewhere: true) })
       else {
         entry.liveSymbols.insert(symbol.id)
         return []
       }
 
-      entry.pictures.pictures = entry.pictures.pictures.filter { key, _ in
+      func isOther(_ key: SnapshotRenderSymbolKey) -> Bool {
         if case .generatedVariant(symbol.id, _) = key { false } else { true }
       }
-      entry.pictures.flipBooks[symbol.id] = steps
+      entry.pictures.pictures = entry.pictures.pictures.filter { isOther($0.key) }
+      entry.frames = entry.frames.filter { isOther($0.key) }
+      entry.pictures.flipBooks[symbol.id] = book
     }
     return (0..<steps.count).map { step in
       .graphic(key: .generatedVariant(symbol.id, step), scale: scale) { graphic(at: step) }
@@ -237,13 +313,14 @@ final class LivePictureStore {
 
   private func picture(
     _ request: Request, pixelsPerPoint: CGFloat, environment: EnvironmentValues, in entry: inout Entry,
+    of layer: Layer,
   ) {
     let needed = max(0.01, request.scale) * pixelsPerPoint
     let known = entry.pictures.pictures[request.key]
     // Shapes that grow and shrink keep one picture.
     if let known, needed <= known.pixelsPerPoint * Self.sharpEnough,
        needed * Self.tooSharp >= known.pixelsPerPoint { return }
-    if entry.frames[request.key] == nil { entry.frames[request.key] = request.measure() ?? .zero }
+    if entry.frames[request.key] == nil { entry.frames[request.key] = request.measure(environment) ?? .zero }
     guard let frame = entry.frames[request.key], frame.width > 0, frame.height > 0 else { return }
 
     // Artwork may reach past its frame, as shadows do.
@@ -251,10 +328,13 @@ final class LivePictureStore {
       let margin = max(4, max(frame.width, frame.height) * share).rounded(.up)
       let area = CGSize(width: frame.width + margin * 2, height: frame.height + margin * 2)
       let longest = max(area.width, area.height)
-      guard longest * needed <= Self.longestSide, bytes < Self.maximumBytes else { break }
-
       // Whole pixels, or the artwork would sit a little off the picture's center.
       let pixels = min(Self.longestSide, max(32, longest * needed * (known == nil ? 1.2 : 1.5)).rounded(.up))
+      // Vivid colors take eight bytes per pixel.
+      let size = 8 * pixels * pixels * min(area.width, area.height) / longest
+      guard longest * needed <= Self.longestSide,
+            bytes(with: entry, in: layer) + Int(size.rounded(.up)) <= maximumBytes else { break }
+
       let renderer = ImageRenderer(content: request.content(frame, area).environment(\.self, environment))
       renderer.scale = pixels / longest
       guard let image = renderer.cgImage else { break }
@@ -280,7 +360,7 @@ private extension LivePictureStore.Request {
     Self(key: key, scale: scale) { frame, area in
       AnyView(view().frame(width: frame.width, height: frame.height).frame(width: area.width, height: area.height))
     } measure: {
-      ArtworkRecorder.measure(view())
+      ArtworkRecorder.measure(view().environment(\.self, $0))
     }
   }
 
@@ -294,10 +374,14 @@ private extension LivePictureStore.Request {
         graphic?.draw(in: &context)
       }
       .frame(width: area.width, height: area.height))
-    } measure: {
+    } measure: { _ in
       graphic()?.size
     }
   }
+}
+
+private extension LayerPictures {
+  var bytes: Int { pictures.values.reduce(0) { $0 + $1.image.bytesPerRow * $1.image.height } }
 }
 
 private extension SnapshotRenderModel {
