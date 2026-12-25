@@ -2,6 +2,8 @@
 
 import CoreGraphics
 import Foundation
+import TesseraCore
+import TesseraPlacementEngines
 
 /// Exact toroidal negative-space and clearance queries backed by the Felzenszwalb-Huttenlocher EDT.
 ///

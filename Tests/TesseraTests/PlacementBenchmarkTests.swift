@@ -2,7 +2,10 @@
 
 import CoreGraphics
 import Foundation
+import SwiftUI
 @testable import Tessera
+@testable import TesseraCore
+@testable import TesseraPlacementEngines
 import Testing
 
 /// Reproducible micro-benchmarks for measuring placement performance and density.
@@ -310,5 +313,3 @@ struct PlacementBenchmarkTests {
     return covered / totalArea
   }
 }
-
-import SwiftUI

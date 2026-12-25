@@ -4,6 +4,8 @@ import CoreGraphics
 import Foundation
 import SwiftUI
 @testable import Tessera
+@testable import TesseraCore
+@testable import TesseraPlacementEngines
 import Testing
 
 @Test @MainActor func `renderer computes canvas snapshot`() async throws {

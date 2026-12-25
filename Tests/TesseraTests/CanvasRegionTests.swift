@@ -4,9 +4,11 @@ import CoreGraphics
 import Foundation
 import SwiftUI
 @testable import Tessera
+@testable import TesseraCore
+@testable import TesseraPlacementEngines
 import Testing
 
-@Test func gridPlacementRespectsPolygonRegion() async throws {
+@Test func `grid placement respects polygon region`() throws {
   let canvasSize = CGSize(width: 200, height: 200)
   let region = TesseraCanvasRegion.polygon([
     CGPoint(x: 0, y: 0),
@@ -18,8 +20,8 @@ import Testing
 
   #expect(resolvedRegion != nil)
 
-  let symbolDescriptor = makeSymbolDescriptor(
-    id: UUID(uuidString: "00000000-0000-0000-0000-000000000010")!,
+  let symbolDescriptor = try makeSymbolDescriptor(
+    id: #require(UUID(uuidString: "00000000-0000-0000-0000-000000000010")),
     collisionShape: .circle(center: .zero, radius: 4),
   )
 
@@ -39,7 +41,7 @@ import Testing
   }
 }
 
-@Test func organicPlacementRespectsPolygonRegion() async throws {
+@Test func `organic placement respects polygon region`() throws {
   let canvasSize = CGSize(width: 220, height: 220)
   let region = TesseraCanvasRegion.polygon([
     CGPoint(x: 0, y: 0),
@@ -59,8 +61,8 @@ import Testing
     maximumSymbolCount: 48,
   )
 
-  let symbolDescriptor = makeSymbolDescriptor(
-    id: UUID(uuidString: "00000000-0000-0000-0000-000000000011")!,
+  let symbolDescriptor = try makeSymbolDescriptor(
+    id: #require(UUID(uuidString: "00000000-0000-0000-0000-000000000011")),
     collisionShape: .circle(center: .zero, radius: 6),
   )
 
@@ -82,7 +84,7 @@ import Testing
   }
 }
 
-@Test @MainActor func gridPlacementRespectsAlphaMaskRegion() async throws {
+@Test @MainActor func `grid placement respects alpha mask region`() throws {
   let canvasSize = CGSize(width: 200, height: 200)
   let maskImage = try makeCircularMaskImage(size: canvasSize)
   let region = TesseraCanvasRegion.alphaMask(
@@ -96,8 +98,8 @@ import Testing
 
   #expect(resolvedAlphaMask != nil)
 
-  let symbolDescriptor = makeSymbolDescriptor(
-    id: UUID(uuidString: "00000000-0000-0000-0000-000000000012")!,
+  let symbolDescriptor = try makeSymbolDescriptor(
+    id: #require(UUID(uuidString: "00000000-0000-0000-0000-000000000012")),
     collisionShape: .circle(center: .zero, radius: 4),
   )
 
@@ -118,7 +120,7 @@ import Testing
   }
 }
 
-@Test @MainActor func organicPlacementRespectsAlphaMaskRegion() async throws {
+@Test @MainActor func `organic placement respects alpha mask region`() throws {
   let canvasSize = CGSize(width: 220, height: 220)
   let maskImage = try makeCircularMaskImage(size: canvasSize)
   let region = TesseraCanvasRegion.alphaMask(
@@ -140,8 +142,8 @@ import Testing
     maximumSymbolCount: 48,
   )
 
-  let symbolDescriptor = makeSymbolDescriptor(
-    id: UUID(uuidString: "00000000-0000-0000-0000-000000000013")!,
+  let symbolDescriptor = try makeSymbolDescriptor(
+    id: #require(UUID(uuidString: "00000000-0000-0000-0000-000000000013")),
     collisionShape: .circle(center: .zero, radius: 6),
   )
 
@@ -164,7 +166,7 @@ import Testing
   }
 }
 
-@Test @MainActor func alphaMaskThresholdRoundsToNearestByte() async throws {
+@Test @MainActor func `alpha mask threshold rounds to nearest byte`() throws {
   let canvasSize = CGSize(width: 100, height: 100)
   let maskImage = try makeCircularMaskImage(size: canvasSize)
   let region = TesseraCanvasRegion.alphaMask(
@@ -179,7 +181,7 @@ import Testing
   #expect(resolvedAlphaMask?.thresholdByte == 128)
 }
 
-@Test func polygonRegionFromCGPathFlattensCurves() async throws {
+@Test func `polygon region from CG path flattens curves`() {
   let canvasSize = CGSize(width: 220, height: 220)
   let ellipsePath = CGPath(ellipseIn: CGRect(x: 0, y: 0, width: 120, height: 80), transform: nil)
 
@@ -191,7 +193,7 @@ import Testing
   #expect((resolvedRegion?.area ?? 0) > 0)
 }
 
-@Test @MainActor func canvasPNGExportClipsToPolygonRegion() async throws {
+@Test @MainActor func `canvas PNG export clips to polygon region`() async throws {
   let canvasSize = CGSize(width: 120, height: 120)
   let region = TesseraCanvasRegion.polygon(
     [
@@ -246,7 +248,7 @@ import Testing
   #expect(interiorPixel.alpha > 0)
 }
 
-@Test @MainActor func canvasPNGExportUnclippedPolygonRegionDoesNotClip() async throws {
+@Test @MainActor func `canvas PNG export unclipped polygon region does not clip`() async throws {
   let canvasSize = CGSize(width: 120, height: 120)
   let region = TesseraCanvasRegion.polygon(
     [
@@ -302,7 +304,7 @@ import Testing
   #expect(interiorPixel.alpha > 0)
 }
 
-@Test @MainActor func canvasPNGExportClipsToAlphaMaskRegion() async throws {
+@Test @MainActor func `canvas PNG export clips to alpha mask region`() async throws {
   let canvasSize = CGSize(width: 120, height: 120)
   let maskImage = try makeCircularMaskImage(size: canvasSize)
   let region = TesseraCanvasRegion.alphaMask(
@@ -357,7 +359,7 @@ import Testing
   #expect(interiorPixel.alpha > 0)
 }
 
-@Test @MainActor func canvasPNGExportUnclippedAlphaMaskRegionDoesNotClip() async throws {
+@Test @MainActor func `canvas PNG export unclipped alpha mask region does not clip`() async throws {
   let canvasSize = CGSize(width: 120, height: 120)
   let maskImage = try makeCircularMaskImage(size: canvasSize)
   let region = TesseraCanvasRegion.alphaMask(

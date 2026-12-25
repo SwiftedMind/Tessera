@@ -3,9 +3,10 @@
 import CoreGraphics
 import Foundation
 @testable import Tessera
+@testable import TesseraPlacementEngines
 import Testing
 
-@Test func gridPlacementReturnsEmptyWhenNoSymbolsAreProvided() async throws {
+@Test func `grid placement returns empty when no symbols are provided`() {
   let placed = GridShapePlacementEngine.placeSymbolDescriptors(
     in: CGSize(width: 200, height: 120),
     symbolDescriptors: [],
@@ -22,10 +23,10 @@ import Testing
   #expect(placed.isEmpty)
 }
 
-@Test func gridRotationVariesAcrossDifferentSeeds() async throws {
+@Test func `grid rotation varies across different seeds`() throws {
   let size = CGSize(width: 320, height: 200)
-  let symbol = makeGridSymbolDescriptor(
-    id: UUID(uuidString: "00000000-0000-0000-0000-000000000021")!,
+  let symbol = try makeGridSymbolDescriptor(
+    id: #require(UUID(uuidString: "00000000-0000-0000-0000-000000000021")),
     allowedRotationRangeDegrees: 5...175,
   )
 
@@ -58,7 +59,7 @@ import Testing
   #expect(first.map(\.rotationRadians) != second.map(\.rotationRadians))
 }
 
-@Test func fixedGridResolveGridIncludesIntersectingCellsForPositiveOrigin() async throws {
+@Test func `fixed grid resolve grid includes intersecting cells for positive origin`() {
   let configuration = PlacementModel.Grid(
     sizing: .fixed(
       cellSize: CGSize(width: 40, height: 40),
@@ -84,7 +85,7 @@ import Testing
   #expect(resolvedGrid.y(forLatticeRow: 0) == 10)
 }
 
-@Test func fixedGridResolveGridIncludesIntersectingCellsForNegativeOrigin() async throws {
+@Test func `fixed grid resolve grid includes intersecting cells for negative origin`() {
   let configuration = PlacementModel.Grid(
     sizing: .fixed(
       cellSize: CGSize(width: 40, height: 30),
@@ -108,7 +109,7 @@ import Testing
   #expect(resolvedGrid.y(forLatticeRow: 2) == 42)
 }
 
-@Test func fixedGridResolveGridClampsTinyCellDimensionsToMinimumSize() async throws {
+@Test func `fixed grid resolve grid clamps tiny cell dimensions to minimum size`() {
   let configuration = PlacementModel.Grid(
     sizing: .fixed(
       cellSize: CGSize(width: 0.01, height: 0.25),
@@ -127,7 +128,7 @@ import Testing
   #expect(resolvedGrid.rowRange == 0..<32)
 }
 
-@Test func fixedGridResolveGridCapsVisibleWindowForLargeFiniteRange() async throws {
+@Test func `fixed grid resolve grid caps visible window for large finite range`() {
   let configuration = PlacementModel.Grid(
     sizing: .fixed(
       cellSize: CGSize(width: 1, height: 1),
@@ -145,7 +146,7 @@ import Testing
   #expect(resolvedGrid.rowCount == GridShapePlacementEngine.maximumFixedVisibleCellCountPerAxis)
 }
 
-@Test func fixedGridResolveGridClampsHugeFiniteOriginsWithoutOverflow() async throws {
+@Test func `fixed grid resolve grid clamps huge finite origins without overflow`() {
   let configuration = PlacementModel.Grid(
     sizing: .fixed(
       cellSize: CGSize(width: 40, height: 40),
@@ -168,9 +169,9 @@ import Testing
   #expect(resolvedGrid.rowRange.count == 1)
 }
 
-@Test func fixedGridPlacementWithHugeFiniteOriginReturnsSafely() async throws {
-  let symbol = ShapePlacementEngine.PlacementSymbolDescriptor(
-    id: UUID(uuidString: "00000000-0000-0000-0000-0000000000A0")!,
+@Test func `fixed grid placement with huge finite origin returns safely`() throws {
+  let symbol = try ShapePlacementEngine.PlacementSymbolDescriptor(
+    id: #require(UUID(uuidString: "00000000-0000-0000-0000-0000000000A0")),
     weight: 1,
     allowedRotationRangeDegrees: 0...0,
     resolvedScaleRange: 1...1,
@@ -198,9 +199,9 @@ import Testing
   #expect(placed.isEmpty)
 }
 
-@Test func fixedGridPlacementUsesOriginRelativeToPlacementBounds() async throws {
-  let firstSymbolID = UUID(uuidString: "00000000-0000-0000-0000-000000000090")!
-  let secondSymbolID = UUID(uuidString: "00000000-0000-0000-0000-000000000091")!
+@Test func `fixed grid placement uses origin relative to placement bounds`() throws {
+  let firstSymbolID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000090"))
+  let secondSymbolID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000091"))
   let symbols = [
     ShapePlacementEngine.PlacementSymbolDescriptor(
       id: firstSymbolID,
@@ -288,11 +289,11 @@ import Testing
   ])
 }
 
-@Test func gridWeightedChoiceIsDeterministicForSameSeedAndVariesAcrossSeeds() async throws {
+@Test func `grid weighted choice is deterministic for same seed and varies across seeds`() throws {
   let size = CGSize(width: 320, height: 240)
-  let choiceSymbolID = UUID(uuidString: "00000000-0000-0000-0000-000000000030")!
-  let firstVariantID = UUID(uuidString: "00000000-0000-0000-0000-000000000031")!
-  let secondVariantID = UUID(uuidString: "00000000-0000-0000-0000-000000000032")!
+  let choiceSymbolID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000030"))
+  let firstVariantID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000031"))
+  let secondVariantID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000032"))
   let choiceSymbol = makeChoiceSymbolDescriptor(
     id: choiceSymbolID,
     strategy: .weightedRandom,
@@ -335,12 +336,12 @@ import Testing
   #expect(first.allSatisfy { $0.symbolId == choiceSymbolID })
 }
 
-@Test func gridChoiceSeedChangesChoiceResolutionForSamePlacementSeed() async throws {
+@Test func `grid choice seed changes choice resolution for same placement seed`() throws {
   let size = CGSize(width: 320, height: 240)
-  let firstVariantID = UUID(uuidString: "00000000-0000-0000-0000-000000000033")!
-  let secondVariantID = UUID(uuidString: "00000000-0000-0000-0000-000000000034")!
-  let choiceWithSeedA = makeChoiceSymbolDescriptor(
-    id: UUID(uuidString: "00000000-0000-0000-0000-000000000035")!,
+  let firstVariantID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000033"))
+  let secondVariantID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000034"))
+  let choiceWithSeedA = try makeChoiceSymbolDescriptor(
+    id: #require(UUID(uuidString: "00000000-0000-0000-0000-000000000035")),
     strategy: .weightedRandom,
     choiceSeed: 11,
     choices: [
@@ -354,8 +355,8 @@ import Testing
       ),
     ],
   )
-  let choiceWithSeedB = makeChoiceSymbolDescriptor(
-    id: UUID(uuidString: "00000000-0000-0000-0000-000000000036")!,
+  let choiceWithSeedB = try makeChoiceSymbolDescriptor(
+    id: #require(UUID(uuidString: "00000000-0000-0000-0000-000000000036")),
     strategy: .weightedRandom,
     choiceSeed: 29,
     choices: [
@@ -396,13 +397,13 @@ import Testing
   #expect(withSeedAFirst.map(\.renderSymbolId) != withSeedB.map(\.renderSymbolId))
 }
 
-@Test func gridSequenceChoiceCyclesAcrossCellsAndSupportsNestedChoices() async throws {
+@Test func `grid sequence choice cycles across cells and supports nested choices`() throws {
   let size = CGSize(width: 240, height: 120)
-  let rootID = UUID(uuidString: "00000000-0000-0000-0000-000000000040")!
-  let firstID = UUID(uuidString: "00000000-0000-0000-0000-000000000041")!
-  let nestedID = UUID(uuidString: "00000000-0000-0000-0000-000000000042")!
-  let nestedFirstID = UUID(uuidString: "00000000-0000-0000-0000-000000000043")!
-  let nestedSecondID = UUID(uuidString: "00000000-0000-0000-0000-000000000044")!
+  let rootID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000040"))
+  let firstID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000041"))
+  let nestedID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000042"))
+  let nestedFirstID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000043"))
+  let nestedSecondID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000044"))
 
   let nestedChoice = makeChoiceSymbolDescriptor(
     id: nestedID,
@@ -442,12 +443,12 @@ import Testing
   #expect(placed.map(\.renderSymbolId) == [firstID, nestedFirstID, firstID, nestedSecondID])
 }
 
-@Test func gridIndexSequenceChoiceCyclesAcrossCellsAndRepeatsProvidedIndices() async throws {
+@Test func `grid index sequence choice cycles across cells and repeats provided indices`() throws {
   let size = CGSize(width: 300, height: 100)
-  let rootID = UUID(uuidString: "00000000-0000-0000-0000-000000000045")!
-  let firstID = UUID(uuidString: "00000000-0000-0000-0000-000000000046")!
-  let secondID = UUID(uuidString: "00000000-0000-0000-0000-000000000047")!
-  let thirdID = UUID(uuidString: "00000000-0000-0000-0000-000000000048")!
+  let rootID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000045"))
+  let firstID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000046"))
+  let secondID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000047"))
+  let thirdID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000048"))
   let rootChoice = makeChoiceSymbolDescriptor(
     id: rootID,
     strategy: .indexSequence([2, 0, 1]),
@@ -469,12 +470,12 @@ import Testing
   #expect(placed.map(\.renderSymbolId) == [thirdID, firstID, secondID, thirdID, firstID])
 }
 
-@Test func gridIndexSequenceChoiceNormalizesOutOfRangeAndNegativeIndices() async throws {
+@Test func `grid index sequence choice normalizes out of range and negative indices`() throws {
   let size = CGSize(width: 180, height: 100)
-  let rootID = UUID(uuidString: "00000000-0000-0000-0000-000000000049")!
-  let firstID = UUID(uuidString: "00000000-0000-0000-0000-00000000004A")!
-  let secondID = UUID(uuidString: "00000000-0000-0000-0000-00000000004B")!
-  let thirdID = UUID(uuidString: "00000000-0000-0000-0000-00000000004C")!
+  let rootID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000049"))
+  let firstID = try #require(UUID(uuidString: "00000000-0000-0000-0000-00000000004A"))
+  let secondID = try #require(UUID(uuidString: "00000000-0000-0000-0000-00000000004B"))
+  let thirdID = try #require(UUID(uuidString: "00000000-0000-0000-0000-00000000004C"))
   let rootChoice = makeChoiceSymbolDescriptor(
     id: rootID,
     strategy: .indexSequence([5, -1, 1]),
@@ -496,11 +497,11 @@ import Testing
   #expect(placed.map(\.renderSymbolId) == [thirdID, thirdID, secondID])
 }
 
-@Test func gridSequenceChoiceDoesNotAdvanceWhenCellIsRejected() async throws {
+@Test func `grid sequence choice does not advance when cell is rejected`() throws {
   let size = CGSize(width: 200, height: 100)
-  let rootID = UUID(uuidString: "00000000-0000-0000-0000-000000000050")!
-  let firstID = UUID(uuidString: "00000000-0000-0000-0000-000000000051")!
-  let secondID = UUID(uuidString: "00000000-0000-0000-0000-000000000052")!
+  let rootID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000050"))
+  let firstID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000051"))
+  let secondID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000052"))
   let rootChoice = makeChoiceSymbolDescriptor(
     id: rootID,
     strategy: .sequence,
@@ -515,8 +516,8 @@ import Testing
       ),
     ],
   )
-  let pinnedSymbol = ShapePlacementEngine.PinnedSymbolDescriptor(
-    id: UUID(uuidString: "00000000-0000-0000-0000-000000000053")!,
+  let pinnedSymbol = try ShapePlacementEngine.PinnedSymbolDescriptor(
+    id: #require(UUID(uuidString: "00000000-0000-0000-0000-000000000053")),
     position: CGPoint(x: 50, y: 50),
     rotationRadians: 0,
     scale: 1,
@@ -537,11 +538,11 @@ import Testing
   #expect(placed[0].renderSymbolId == firstID)
 }
 
-@Test func gridIndexSequenceChoiceDoesNotAdvanceWhenCellIsRejected() async throws {
+@Test func `grid index sequence choice does not advance when cell is rejected`() throws {
   let size = CGSize(width: 200, height: 100)
-  let rootID = UUID(uuidString: "00000000-0000-0000-0000-000000000054")!
-  let firstID = UUID(uuidString: "00000000-0000-0000-0000-000000000055")!
-  let secondID = UUID(uuidString: "00000000-0000-0000-0000-000000000056")!
+  let rootID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000054"))
+  let firstID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000055"))
+  let secondID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000056"))
   let rootChoice = makeChoiceSymbolDescriptor(
     id: rootID,
     strategy: .indexSequence([1, 0]),
@@ -550,8 +551,8 @@ import Testing
       makeGridSymbolDescriptor(id: secondID, allowedRotationRangeDegrees: 0...0),
     ],
   )
-  let pinnedSymbol = ShapePlacementEngine.PinnedSymbolDescriptor(
-    id: UUID(uuidString: "00000000-0000-0000-0000-000000000057")!,
+  let pinnedSymbol = try ShapePlacementEngine.PinnedSymbolDescriptor(
+    id: #require(UUID(uuidString: "00000000-0000-0000-0000-000000000057")),
     position: CGPoint(x: 50, y: 50),
     rotationRadians: 0,
     scale: 1,
@@ -572,11 +573,11 @@ import Testing
   #expect(placed[0].renderSymbolId == secondID)
 }
 
-@Test func gridIndexSequenceChoiceFallsBackToSequenceWhenIndicesAreEmpty() async throws {
+@Test func `grid index sequence choice falls back to sequence when indices are empty`() throws {
   let size = CGSize(width: 240, height: 100)
-  let rootID = UUID(uuidString: "00000000-0000-0000-0000-000000000058")!
-  let firstID = UUID(uuidString: "00000000-0000-0000-0000-000000000059")!
-  let secondID = UUID(uuidString: "00000000-0000-0000-0000-00000000005A")!
+  let rootID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000058"))
+  let firstID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000059"))
+  let secondID = try #require(UUID(uuidString: "00000000-0000-0000-0000-00000000005A"))
   let rootChoice = makeChoiceSymbolDescriptor(
     id: rootID,
     strategy: .indexSequence([]),
@@ -597,11 +598,11 @@ import Testing
   #expect(placed.map(\.renderSymbolId) == [firstID, secondID, firstID, secondID])
 }
 
-@Test func gridSymbolPhasesUseResolvedChoiceLeafID() async throws {
+@Test func `grid symbol phases use resolved choice leaf ID`() throws {
   let size = CGSize(width: 200, height: 100)
-  let rootID = UUID(uuidString: "00000000-0000-0000-0000-000000000060")!
-  let firstID = UUID(uuidString: "00000000-0000-0000-0000-000000000061")!
-  let secondID = UUID(uuidString: "00000000-0000-0000-0000-000000000062")!
+  let rootID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000060"))
+  let firstID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000061"))
+  let secondID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000062"))
   let rootChoice = makeChoiceSymbolDescriptor(
     id: rootID,
     strategy: .sequence,
@@ -634,9 +635,9 @@ import Testing
   #expect(abs(placed[1].position.x - 125) < 0.0001)
 }
 
-@Test func gridPlacementSupportsSubgridsWithDedicatedSymbols() async throws {
-  let regular = UUID(uuidString: "00000000-0000-0000-0000-000000000071")!
-  let subgridSymbol = UUID(uuidString: "00000000-0000-0000-0000-000000000072")!
+@Test func `grid placement supports subgrids with dedicated symbols`() throws {
+  let regular = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000071"))
+  let subgridSymbol = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000072"))
   let placed = placeGrid(
     size: CGSize(width: 400, height: 400),
     symbolDescriptors: [
@@ -663,9 +664,9 @@ import Testing
   #expect(placed.contains { $0.symbolId == subgridSymbol && $0.position == CGPoint(x: 50, y: 50) } == false)
 }
 
-@Test func localSubgridCountGridPlacesIndependentDenseLattice() async throws {
-  let regular = UUID(uuidString: "00000000-0000-0000-0000-000000000093")!
-  let subgridSymbol = UUID(uuidString: "00000000-0000-0000-0000-000000000094")!
+@Test func `local subgrid count grid places independent dense lattice`() throws {
+  let regular = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000093"))
+  let subgridSymbol = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000094"))
   let placed = placeGrid(
     size: CGSize(width: 400, height: 400),
     symbolDescriptors: [
@@ -694,9 +695,9 @@ import Testing
   #expect(placed.contains { $0.symbolId == regular && $0.position == CGPoint(x: 150, y: 150) } == false)
 }
 
-@Test func localSubgridOneByOneProducesSinglePlacementAtSubgridCenter() async throws {
-  let regular = UUID(uuidString: "00000000-0000-0000-0000-000000000095")!
-  let subgridSymbol = UUID(uuidString: "00000000-0000-0000-0000-000000000096")!
+@Test func `local subgrid one by one produces single placement at subgrid center`() throws {
+  let regular = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000095"))
+  let subgridSymbol = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000096"))
   let placed = placeGrid(
     size: CGSize(width: 400, height: 400),
     symbolDescriptors: [
@@ -723,8 +724,8 @@ import Testing
   #expect(placed.contains { $0.symbolId == subgridSymbol && $0.position == CGPoint(x: 200, y: 200) })
 }
 
-@Test func localSubgridFixedGridSupportsNegativeOriginsAndClipBounds() async throws {
-  let subgridSymbol = UUID(uuidString: "00000000-0000-0000-0000-000000000097")!
+@Test func `local subgrid fixed grid supports negative origins and clip bounds`() throws {
+  let subgridSymbol = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000097"))
   let placed = placeGrid(
     size: CGSize(width: 400, height: 400),
     symbolDescriptors: [
@@ -754,9 +755,9 @@ import Testing
   #expect(placed.contains { $0.position == CGPoint(x: 300, y: 300) })
 }
 
-@Test func subgridClipsToBoundsAnnotatesLegacySubgridPlacements() async throws {
-  let regular = UUID(uuidString: "00000000-0000-0000-0000-0000000000D1")!
-  let subgridSymbol = UUID(uuidString: "00000000-0000-0000-0000-0000000000D2")!
+@Test func `subgrid clips to bounds annotates legacy subgrid placements`() throws {
+  let regular = try #require(UUID(uuidString: "00000000-0000-0000-0000-0000000000D1"))
+  let subgridSymbol = try #require(UUID(uuidString: "00000000-0000-0000-0000-0000000000D2"))
   let placed = placeGrid(
     size: CGSize(width: 400, height: 400),
     symbolDescriptors: [
@@ -781,9 +782,9 @@ import Testing
   #expect(placed.count(where: { $0.symbolId == regular && $0.clipRect == nil }) == 12)
 }
 
-@Test func localSubgridClipsToBoundsAnnotatesLocalGridPlacements() async throws {
-  let regular = UUID(uuidString: "00000000-0000-0000-0000-0000000000D3")!
-  let subgridSymbol = UUID(uuidString: "00000000-0000-0000-0000-0000000000D4")!
+@Test func `local subgrid clips to bounds annotates local grid placements`() throws {
+  let regular = try #require(UUID(uuidString: "00000000-0000-0000-0000-0000000000D3"))
+  let subgridSymbol = try #require(UUID(uuidString: "00000000-0000-0000-0000-0000000000D4"))
   let placed = placeGrid(
     size: CGSize(width: 400, height: 400),
     symbolDescriptors: [
@@ -811,8 +812,8 @@ import Testing
   #expect(placed.count(where: { $0.symbolId == regular && $0.clipRect == nil }) == 12)
 }
 
-@Test func localSubgridOffsetUsesLocalParityInsteadOfParentParity() async throws {
-  let subgridSymbol = UUID(uuidString: "00000000-0000-0000-0000-000000000098")!
+@Test func `local subgrid offset uses local parity instead of parent parity`() throws {
+  let subgridSymbol = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000098"))
   let placed = placeGrid(
     size: CGSize(width: 400, height: 400),
     symbolDescriptors: [
@@ -841,8 +842,8 @@ import Testing
   #expect(placed.contains { $0.position == CGPoint(x: 200, y: 150) } == false)
 }
 
-@Test func localSubgridDegenerateOffsetsBecomeNoOps() async throws {
-  let subgridSymbol = UUID(uuidString: "00000000-0000-0000-0000-000000000099")!
+@Test func `local subgrid degenerate offsets become no ops`() throws {
+  let subgridSymbol = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000099"))
   let rowShiftPlaced = placeGrid(
     size: CGSize(width: 400, height: 200),
     symbolDescriptors: [
@@ -889,8 +890,8 @@ import Testing
   #expect(targetPositions.allSatisfy { target in checkerPlaced.contains { $0.position == target } })
 }
 
-@Test func localSubgridCountGridDoesNotInflateCountsForOffsetsInSeamlessMode() async throws {
-  let subgridSymbol = UUID(uuidString: "00000000-0000-0000-0000-00000000009A")!
+@Test func `local subgrid count grid does not inflate counts for offsets in seamless mode`() throws {
+  let subgridSymbol = try #require(UUID(uuidString: "00000000-0000-0000-0000-00000000009A"))
   let placed = placeGrid(
     size: CGSize(width: 300, height: 300),
     symbolDescriptors: [
@@ -916,10 +917,10 @@ import Testing
   #expect(placed.count == 9)
 }
 
-@Test func gridPlacementSkipsOverlappingSubgridsAfterFirstValidSubgrid() async throws {
-  let firstSubgridSymbol = UUID(uuidString: "00000000-0000-0000-0000-000000000073")!
-  let secondSubgridSymbol = UUID(uuidString: "00000000-0000-0000-0000-000000000074")!
-  let regular = UUID(uuidString: "00000000-0000-0000-0000-000000000075")!
+@Test func `grid placement skips overlapping subgrids after first valid subgrid`() throws {
+  let firstSubgridSymbol = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000073"))
+  let secondSubgridSymbol = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000074"))
+  let regular = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000075"))
   let placed = placeGrid(
     size: CGSize(width: 300, height: 300),
     symbolDescriptors: [
@@ -941,9 +942,9 @@ import Testing
   #expect(placed.contains { $0.symbolId == secondSubgridSymbol } == false)
 }
 
-@Test func overlappingSubgridSymbolsDoNotLeakIntoRegularCells() async throws {
-  let firstSubgridSymbol = UUID(uuidString: "00000000-0000-0000-0000-000000000074")!
-  let secondSubgridSymbol = UUID(uuidString: "00000000-0000-0000-0000-000000000075")!
+@Test func `overlapping subgrid symbols do not leak into regular cells`() throws {
+  let firstSubgridSymbol = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000074"))
+  let secondSubgridSymbol = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000075"))
   let placed = placeGrid(
     size: CGSize(width: 300, height: 300),
     symbolDescriptors: [
@@ -963,9 +964,9 @@ import Testing
   #expect(placed.allSatisfy { $0.symbolId == firstSubgridSymbol })
 }
 
-@Test func gridPlacementSkipsInvalidSubgrids() async throws {
-  let regular = UUID(uuidString: "00000000-0000-0000-0000-000000000076")!
-  let subgridSymbol = UUID(uuidString: "00000000-0000-0000-0000-000000000077")!
+@Test func `grid placement skips invalid subgrids`() throws {
+  let regular = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000076"))
+  let subgridSymbol = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000077"))
   let placed = placeGrid(
     size: CGSize(width: 300, height: 300),
     symbolDescriptors: [
@@ -986,9 +987,9 @@ import Testing
   #expect(placed.contains { $0.symbolId == subgridSymbol } == false)
 }
 
-@Test func acceptedSubgridAreasIgnoreUnknownSymbolsWhenKnownIDsProvided() async throws {
-  let unknown = UUID(uuidString: "00000000-0000-0000-0000-00000000007A")!
-  let known = UUID(uuidString: "00000000-0000-0000-0000-00000000007B")!
+@Test func `accepted subgrid areas ignore unknown symbols when known I ds provided`() throws {
+  let unknown = try #require(UUID(uuidString: "00000000-0000-0000-0000-00000000007A"))
+  let known = try #require(UUID(uuidString: "00000000-0000-0000-0000-00000000007B"))
   let configuration = PlacementModel.Grid(
     sizing: .count(columns: 3, rows: 3),
     subgrids: [
@@ -1023,8 +1024,8 @@ import Testing
   #expect(accepted[0].columnCount == 2)
 }
 
-@Test func fixedGridAcceptedSubgridAreasClipVisibleRangesButKeepBaseCoordinates() async throws {
-  let known = UUID(uuidString: "00000000-0000-0000-0000-000000000092")!
+@Test func `fixed grid accepted subgrid areas clip visible ranges but keep base coordinates`() throws {
+  let known = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000092"))
   let configuration = PlacementModel.Grid(
     sizing: .fixed(
       cellSize: CGSize(width: 40, height: 40),
@@ -1059,8 +1060,8 @@ import Testing
   #expect(accepted[0].visibleColumnRange == 2..<3)
 }
 
-@Test func gridPlacementLeavesRegularCellsEmptyWhenOnlySubgridSymbolsAreAvailable() async throws {
-  let subgridSymbol = UUID(uuidString: "00000000-0000-0000-0000-00000000007C")!
+@Test func `grid placement leaves regular cells empty when only subgrid symbols are available`() throws {
+  let subgridSymbol = try #require(UUID(uuidString: "00000000-0000-0000-0000-00000000007C"))
   let placed = placeGrid(
     size: CGSize(width: 200, height: 200),
     symbolDescriptors: [
@@ -1083,10 +1084,10 @@ import Testing
   #expect(placed[0].position == CGPoint(x: 50, y: 50))
 }
 
-@Test func gridRowMajorOrderUsesContiguousRegularIndicesWithSubgrids() async throws {
-  let regularA = UUID(uuidString: "00000000-0000-0000-0000-000000000078")!
-  let regularB = UUID(uuidString: "00000000-0000-0000-0000-000000000079")!
-  let subgridSymbol = UUID(uuidString: "00000000-0000-0000-0000-000000000080")!
+@Test func `grid row major order uses contiguous regular indices with subgrids`() throws {
+  let regularA = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000078"))
+  let regularB = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000079"))
+  let subgridSymbol = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000080"))
   let placed = placeGrid(
     size: CGSize(width: 400, height: 100),
     symbolDescriptors: [
@@ -1109,10 +1110,10 @@ import Testing
   #expect(placed.map(\.symbolId) == [regularA, subgridSymbol, subgridSymbol, regularB])
 }
 
-@Test func gridColumnMajorOrderUsesContiguousRegularIndicesWithSubgrids() async throws {
-  let regularA = UUID(uuidString: "00000000-0000-0000-0000-000000000081")!
-  let regularB = UUID(uuidString: "00000000-0000-0000-0000-000000000082")!
-  let subgridSymbol = UUID(uuidString: "00000000-0000-0000-0000-000000000083")!
+@Test func `grid column major order uses contiguous regular indices with subgrids`() throws {
+  let regularA = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000081"))
+  let regularB = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000082"))
+  let subgridSymbol = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000083"))
   let placed = placeGrid(
     size: CGSize(width: 300, height: 200),
     symbolDescriptors: [
@@ -1136,10 +1137,10 @@ import Testing
   #expect(placed.map(\.symbolId) == [regularA, subgridSymbol, subgridSymbol, regularB, regularA, regularB])
 }
 
-@Test func subgridOrderIsLocalToSubgridBounds() async throws {
-  let symbolA = UUID(uuidString: "00000000-0000-0000-0000-000000000084")!
-  let symbolB = UUID(uuidString: "00000000-0000-0000-0000-000000000085")!
-  let symbolC = UUID(uuidString: "00000000-0000-0000-0000-000000000086")!
+@Test func `subgrid order is local to subgrid bounds`() throws {
+  let symbolA = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000084"))
+  let symbolB = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000085"))
+  let symbolC = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000086"))
   let placed = placeGrid(
     size: CGSize(width: 200, height: 200),
     symbolDescriptors: [
@@ -1163,23 +1164,23 @@ import Testing
   #expect(placed.map(\.symbolId) == [symbolA, symbolC, symbolB, symbolA])
 }
 
-@Test func subgridShuffleAndRandomWeightedAreDeterministic() async throws {
-  let symbolA = ShapePlacementEngine.PlacementSymbolDescriptor(
-    id: UUID(uuidString: "00000000-0000-0000-0000-000000000087")!,
+@Test func `subgrid shuffle and random weighted are deterministic`() throws {
+  let symbolA = try ShapePlacementEngine.PlacementSymbolDescriptor(
+    id: #require(UUID(uuidString: "00000000-0000-0000-0000-000000000087")),
     weight: 1,
     allowedRotationRangeDegrees: 0...0,
     resolvedScaleRange: 1...1,
     collisionShape: .circle(center: .zero, radius: 1),
   )
-  let symbolB = ShapePlacementEngine.PlacementSymbolDescriptor(
-    id: UUID(uuidString: "00000000-0000-0000-0000-000000000088")!,
+  let symbolB = try ShapePlacementEngine.PlacementSymbolDescriptor(
+    id: #require(UUID(uuidString: "00000000-0000-0000-0000-000000000088")),
     weight: 1.5,
     allowedRotationRangeDegrees: 0...0,
     resolvedScaleRange: 1...1,
     collisionShape: .circle(center: .zero, radius: 1),
   )
-  let symbolC = ShapePlacementEngine.PlacementSymbolDescriptor(
-    id: UUID(uuidString: "00000000-0000-0000-0000-000000000089")!,
+  let symbolC = try ShapePlacementEngine.PlacementSymbolDescriptor(
+    id: #require(UUID(uuidString: "00000000-0000-0000-0000-000000000089")),
     weight: 2.2,
     allowedRotationRangeDegrees: 0...0,
     resolvedScaleRange: 1...1,
@@ -1273,12 +1274,12 @@ import Testing
   #expect(weightedFirst.map(\.symbolId) == weightedSecond.map(\.symbolId))
 }
 
-@Test func subgridDerivedSeedDependsOnAcceptedSubgridIndex() async throws {
-  let symbolA = UUID(uuidString: "00000000-0000-0000-0000-00000000008A")!
-  let symbolB = UUID(uuidString: "00000000-0000-0000-0000-00000000008B")!
-  let symbolC = UUID(uuidString: "00000000-0000-0000-0000-00000000008C")!
-  let symbolD = UUID(uuidString: "00000000-0000-0000-0000-00000000008D")!
-  let primerSymbol = UUID(uuidString: "00000000-0000-0000-0000-00000000008E")!
+@Test func `subgrid derived seed depends on accepted subgrid index`() throws {
+  let symbolA = try #require(UUID(uuidString: "00000000-0000-0000-0000-00000000008A"))
+  let symbolB = try #require(UUID(uuidString: "00000000-0000-0000-0000-00000000008B"))
+  let symbolC = try #require(UUID(uuidString: "00000000-0000-0000-0000-00000000008C"))
+  let symbolD = try #require(UUID(uuidString: "00000000-0000-0000-0000-00000000008D"))
+  let primerSymbol = try #require(UUID(uuidString: "00000000-0000-0000-0000-00000000008E"))
   let symbols = [symbolA, symbolB, symbolC, symbolD, primerSymbol].map { symbolID in
     makeGridSymbolDescriptor(id: symbolID, allowedRotationRangeDegrees: 0...0)
   }
@@ -1345,11 +1346,11 @@ import Testing
   #expect(firstTargetIDs != shiftedTargetIDs)
 }
 
-@Test func localSubgridDerivedSeedIgnoresLegacySubgridSeedAndOrder() async throws {
-  let symbolA = UUID(uuidString: "00000000-0000-0000-0000-0000000000BC")!
-  let symbolB = UUID(uuidString: "00000000-0000-0000-0000-0000000000BD")!
-  let symbolC = UUID(uuidString: "00000000-0000-0000-0000-0000000000BE")!
-  let symbolD = UUID(uuidString: "00000000-0000-0000-0000-0000000000BF")!
+@Test func `local subgrid derived seed ignores legacy subgrid seed and order`() throws {
+  let symbolA = try #require(UUID(uuidString: "00000000-0000-0000-0000-0000000000BC"))
+  let symbolB = try #require(UUID(uuidString: "00000000-0000-0000-0000-0000000000BD"))
+  let symbolC = try #require(UUID(uuidString: "00000000-0000-0000-0000-0000000000BE"))
+  let symbolD = try #require(UUID(uuidString: "00000000-0000-0000-0000-0000000000BF"))
   let symbols = [symbolA, symbolB, symbolC, symbolD].map { symbolID in
     makeGridSymbolDescriptor(id: symbolID, allowedRotationRangeDegrees: 0...0)
   }

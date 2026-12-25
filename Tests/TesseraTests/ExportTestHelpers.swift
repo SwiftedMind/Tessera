@@ -5,6 +5,7 @@ import Foundation
 import ImageIO
 import SwiftUI
 @testable import Tessera
+@testable import TesseraCore
 
 @MainActor
 func makeTestTile() -> Tessera {
@@ -72,10 +73,12 @@ func cgImageFromPNGFile(at url: URL) throws -> CGImage {
     kCGImageSourceShouldCacheImmediately: true,
   ]
 
-  guard let source = CGImageSourceCreateWithData(data as CFData, options as CFDictionary) else {
-    throw CocoaError(.coderReadCorrupt)
-  }
-  guard let image = CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary) else {
+  guard let source = CGImageSourceCreateWithData(data as CFData, options as CFDictionary),
+        let image = CGImageSourceCreateImageAtIndex(
+          source,
+          0,
+          options as CFDictionary,
+        ) else {
     throw CocoaError(.coderReadCorrupt)
   }
 
@@ -83,10 +86,7 @@ func cgImageFromPNGFile(at url: URL) throws -> CGImage {
 }
 
 func cgImageFromPDFFile(at url: URL) throws -> CGImage {
-  guard let pdfDocument = CGPDFDocument(url as CFURL) else {
-    throw CocoaError(.coderReadCorrupt)
-  }
-  guard let firstPage = pdfDocument.page(at: 1) else {
+  guard let pdfDocument = CGPDFDocument(url as CFURL), let firstPage = pdfDocument.page(at: 1) else {
     throw CocoaError(.coderReadCorrupt)
   }
 
@@ -240,10 +240,8 @@ func renderedCGImage(
 }
 
 func imagesArePixelEqual(_ lhs: CGImage, _ rhs: CGImage) -> Bool {
-  guard lhs.width == rhs.width, lhs.height == rhs.height else {
-    return false
-  }
-  guard let lhsPixels = imagePixelData(lhs), let rhsPixels = imagePixelData(rhs) else {
+  guard lhs.width == rhs.width, lhs.height == rhs.height, let lhsPixels = imagePixelData(lhs),
+        let rhsPixels = imagePixelData(rhs) else {
     return false
   }
 
@@ -263,10 +261,8 @@ struct ImageDifferenceStats {
 }
 
 func imageDifferenceStats(_ lhs: CGImage, _ rhs: CGImage) -> ImageDifferenceStats? {
-  guard lhs.width == rhs.width, lhs.height == rhs.height else {
-    return nil
-  }
-  guard let lhsPixels = imagePixelData(lhs), let rhsPixels = imagePixelData(rhs) else {
+  guard lhs.width == rhs.width, lhs.height == rhs.height, let lhsPixels = imagePixelData(lhs),
+        let rhsPixels = imagePixelData(rhs) else {
     return nil
   }
 

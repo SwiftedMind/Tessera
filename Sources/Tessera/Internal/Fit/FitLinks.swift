@@ -2,6 +2,8 @@
 
 import CoreGraphics
 import Dispatch
+import TesseraCore
+import TesseraPlacementEngines
 
 /// Links between neighboring shapes, each drawn from the spot where two shapes come closest.
 ///

@@ -1,6 +1,8 @@
 // By Dennis Müller
 
 import Foundation
+import TesseraCore
+import TesseraPlacementEngines
 
 /// Resolves public placement authoring types into engine-facing placement models.
 enum TesseraPlacementResolver {

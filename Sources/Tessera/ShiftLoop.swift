@@ -2,6 +2,8 @@
 
 import CoreGraphics
 import Foundation
+import TesseraCore
+import TesseraPlacementEngines
 
 public extension Pattern {
   /// Whether a layer uses `LatticeGeometry.star`, which can rearrange itself in a seamless loop.

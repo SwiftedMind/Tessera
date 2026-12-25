@@ -3,6 +3,8 @@
 import CoreGraphics
 import Foundation
 import SwiftUI
+import TesseraCore
+import TesseraPlacementEngines
 
 /// Stable request identity used for snapshot fingerprinting and compatibility checks.
 struct SnapshotRequestKey: Hashable {
@@ -33,53 +35,6 @@ struct SnapshotRequestKey: Hashable {
   var region: TesseraCanvasRegion
   var regionRendering: TesseraRegionRendering
   var pinnedSymbolKeys: [PinnedSymbolKey]
-}
-
-/// Render-ready placement entry used by snapshot views.
-struct SnapshotPlacementDescriptor: Hashable {
-  var symbolId: UUID
-  var renderSymbolId: UUID
-  var zIndex: Double
-  var sourceOrder: Int
-  var position: CGPoint
-  var rotationRadians: Double
-  var scale: CGFloat
-  var scaleX: CGFloat = 1
-  var scaleY: CGFloat = 1
-  var opacity: Double = 1
-  var clipRect: CGRect?
-  var symmetryCopy: SymmetryCopy?
-  var tint: Color.Resolved?
-  /// Zero-based occurrence index among placements sharing `renderSymbolId` in this layer. A star layout uses the
-  /// number of the spot instead, which stays with it while the layout moves.
-  var occurrenceIndex: Int = 0
-  /// Colors the tile behind the shape in place of `occurrenceIndex`.
-  var tileNumber: Int?
-  var isGridCell: Bool = false
-  /// Deterministic per-placement seed derived from the layer seed and placement sequence.
-  var instanceSeed: UInt64 = 0
-  /// Evaluated morph progress (`0...1`) when a morph steering field is active, or `0.5` otherwise.
-  var morphProgress: Double = 0.5
-  /// Whether an explicit morph steering field produced `morphProgress`.
-  var hasMorphField: Bool = false
-  /// Evaluated color tide progress (`0...1`) when a `colorProgress` steering field is active.
-  var colorProgress: Double = 0.5
-  /// Whether an explicit color steering field produced `colorProgress`.
-  var hasColorField: Bool = false
-  /// Optional per-placement blend mode inherited from the resolved leaf symbol.
-  var blendMode: TesseraBlendMode = .normal
-  /// Normalized periodic animation phase (`0..<1`) when evaluated for a kinetic frame.
-  var animationTime: Double = 0
-  /// The shape next to this one in time, whose tile color blends into this one's while the spot changes its shape.
-  var neighborInTime: NeighborInTime?
-
-  struct NeighborInTime: Hashable {
-    var symbolId: UUID
-    var sourceOrder: Int
-    var occurrenceIndex: Int
-    var tint: Color.Resolved?
-    var share: Double
-  }
 }
 
 /// One resolved composable pattern layer rendered alongside the base layer.

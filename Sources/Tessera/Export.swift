@@ -3,6 +3,8 @@
 import CoreGraphics
 import Foundation
 import SwiftUI
+import TesseraCore
+import TesseraPlacementEngines
 
 /// Rendering configuration used by PNG/PDF export.
 public struct RenderOptions {

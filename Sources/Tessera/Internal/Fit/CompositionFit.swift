@@ -2,6 +2,8 @@
 
 import os
 import SwiftUI
+import TesseraCore
+import TesseraPlacementEngines
 
 /// Draws the tiles of a composition, below the artwork of every layer.
 ///

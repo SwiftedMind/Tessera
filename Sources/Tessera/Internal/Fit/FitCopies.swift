@@ -2,6 +2,8 @@
 
 import Accelerate
 import CoreGraphics
+import TesseraCore
+import TesseraPlacementEngines
 
 /// Every copy of a tile's shapes that can be the closest one somewhere, laid out for finding it quickly.
 ///

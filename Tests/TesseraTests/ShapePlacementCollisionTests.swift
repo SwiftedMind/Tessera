@@ -3,9 +3,11 @@
 import CoreGraphics
 import Foundation
 @testable import Tessera
+@testable import TesseraCore
+@testable import TesseraPlacementEngines
 import Testing
 
-@Test func seamlessWrappingRejectsCollisionsAcrossTileEdges() async throws {
+@Test func `seamless wrapping rejects collisions across tile edges`() throws {
   let size = CGSize(width: 100, height: 100)
   let collisionShape = CollisionShape.circle(center: .zero, radius: 10)
   let polygons = CollisionMath.polygons(for: collisionShape)
@@ -19,8 +21,8 @@ import Testing
     minimumSpacing: 0,
   )
 
-  let candidate = ShapePlacementEngine.PlacedSymbolDescriptor(
-    symbolId: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
+  let candidate = try ShapePlacementEngine.PlacedSymbolDescriptor(
+    symbolId: #require(UUID(uuidString: "00000000-0000-0000-0000-000000000001")),
     position: CGPoint(x: 95, y: 50),
     rotationRadians: 0,
     scale: 1,
@@ -58,7 +60,7 @@ import Testing
   #expect(isValidWhenFinite == true)
 }
 
-@Test func circleCollisionFastPathSkipsPolygonNarrowPhase() async throws {
+@Test func `circle collision fast path skips polygon narrow phase`() {
   let size = CGSize(width: 100, height: 100)
   let collisionShape = CollisionShape.circle(center: .zero, radius: 10)
   let polygons = CollisionMath.polygons(for: collisionShape)
@@ -97,7 +99,7 @@ import Testing
   #expect(diagnostics.polygonChecks == 0)
 }
 
-@Test func mixedShapeCollisionFallsBackToPolygonNarrowPhase() async throws {
+@Test func `mixed shape collision falls back to polygon narrow phase`() {
   let size = CGSize(width: 100, height: 100)
   let candidateShape = CollisionShape.circle(center: .zero, radius: 10)
   let candidatePolygons = CollisionMath.polygons(for: candidateShape)
@@ -137,7 +139,7 @@ import Testing
   #expect(diagnostics.polygonChecks == 1)
 }
 
-@Test func circleCollisionFastPathHandlesNegativeScaleRadii() async throws {
+@Test func `circle collision fast path handles negative scale radii`() {
   let size = CGSize(width: 100, height: 100)
   let collisionShape = CollisionShape.circle(center: .zero, radius: 10)
   let polygons = CollisionMath.polygons(for: collisionShape)

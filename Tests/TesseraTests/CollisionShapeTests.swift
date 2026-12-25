@@ -2,10 +2,11 @@
 
 import CoreGraphics
 @testable import Tessera
+@testable import TesseraCore
 import Testing
 
 @Test
-func concavePolygonAvoidsNotchCollision() {
+func `concave polygon avoids notch collision`() {
   let concavePolygonPoints: [CGPoint] = [
     CGPoint(x: 0, y: 0),
     CGPoint(x: 4, y: 0),
@@ -35,7 +36,7 @@ func concavePolygonAvoidsNotchCollision() {
 }
 
 @Test
-func multiPolygonCollisionsCheckEachPolygon() {
+func `multi polygon collisions check each polygon`() {
   let leftPolygonPoints = rectanglePoints(
     centeredAt: CGPoint(x: -2, y: 0),
     size: CGSize(width: 1, height: 1),
@@ -74,7 +75,7 @@ func multiPolygonCollisionsCheckEachPolygon() {
 }
 
 @Test
-func viewSpacePolygonAutoCentersUsingBounds() {
+func `view space polygon auto centers using bounds`() {
   let viewSpacePoints: [CGPoint] = [
     CGPoint(x: 0, y: 0),
     CGPoint(x: 4, y: 0),
@@ -95,7 +96,7 @@ func viewSpacePolygonAutoCentersUsingBounds() {
 }
 
 @Test
-func viewSpacePolygonAnchorTranslationCentersCorrectly() {
+func `view space polygon anchor translation centers correctly`() {
   let viewSpacePoints: [CGPoint] = [
     CGPoint(x: 0, y: 0),
     CGPoint(x: 4, y: 0),
@@ -120,7 +121,7 @@ func viewSpacePolygonAnchorTranslationCentersCorrectly() {
 }
 
 @Test
-func triangleConvenienceProducesCenteredPolygonPoints() {
+func `triangle convenience produces centered polygon points`() {
   let shape = CollisionShape.triangle(
     center: CGPoint(x: 3, y: -2),
     size: CGSize(width: 10, height: 6),
@@ -137,7 +138,7 @@ func triangleConvenienceProducesCenteredPolygonPoints() {
 }
 
 @Test
-func roundedRectangleConvenienceFallsBackToRectangleWhenRadiusIsZero() {
+func `rounded rectangle convenience falls back to rectangle when radius is zero`() {
   let shape = CollisionShape.roundedRectangle(
     center: CGPoint(x: 4, y: -3),
     size: CGSize(width: 10, height: 6),
@@ -154,7 +155,7 @@ func roundedRectangleConvenienceFallsBackToRectangleWhenRadiusIsZero() {
 }
 
 @Test
-func roundedRectangleConvenienceProducesExpectedBounds() {
+func `rounded rectangle convenience produces expected bounds`() {
   let shape = CollisionShape.roundedRectangle(
     center: CGPoint(x: 2, y: -1),
     size: CGSize(width: 20, height: 10),

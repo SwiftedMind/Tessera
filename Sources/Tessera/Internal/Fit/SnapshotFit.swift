@@ -2,6 +2,8 @@
 
 import CoreGraphics
 import SwiftUI
+import TesseraCore
+import TesseraPlacementEngines
 
 /// One shape's tile, drawn below the artwork of every layer.
 struct FitTile: Sendable {

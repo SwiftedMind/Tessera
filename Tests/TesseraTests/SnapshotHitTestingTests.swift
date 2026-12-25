@@ -4,6 +4,7 @@ import CoreGraphics
 import Foundation
 import SwiftUI
 @testable import Tessera
+@testable import TesseraCore
 import Testing
 
 private let snapshotSize = CGSize(width: 100, height: 100)

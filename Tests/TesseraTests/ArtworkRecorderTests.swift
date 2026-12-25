@@ -2,6 +2,7 @@
 
 import SwiftUI
 @testable import Tessera
+@testable import TesseraCore
 import Testing
 
 /// Artwork drawn with SwiftUI has to survive the trip into vectors, or be refused.

@@ -3,9 +3,11 @@
 import CoreGraphics
 import Foundation
 @testable import Tessera
+@testable import TesseraCore
+@testable import TesseraPlacementEngines
 import Testing
 
-@Test func rowMajorMatchesPriorSequenceBehavior() async throws {
+@Test func `row major matches prior sequence behavior`() {
   let size = CGSize(width: 200, height: 200)
 
   let ids = [UUID(), UUID(), UUID()]
@@ -29,7 +31,7 @@ import Testing
   #expect(placed.map(\.symbolId) == [ids[0], ids[1], ids[2], ids[0]])
 }
 
-@Test func columnMajorAssignsTopToBottomThenNextColumn() async throws {
+@Test func `column major assigns top to bottom then next column`() {
   let size = CGSize(width: 300, height: 200)
 
   let ids = [UUID(), UUID(), UUID()]
@@ -58,7 +60,7 @@ import Testing
   #expect(symbolID(at: CGPoint(x: 250, y: 150), in: placed) == ids[2])
 }
 
-@Test func diagonalAssignsByRowPlusColumn() async throws {
+@Test func `diagonal assigns by row plus column`() {
   let size = CGSize(width: 300, height: 300)
 
   let ids = [UUID(), UUID(), UUID()]
@@ -85,7 +87,7 @@ import Testing
   #expect(placed.map(\.symbolId) == expected.map { ids[$0] })
 }
 
-@Test func snakeReversesOddRows() async throws {
+@Test func `snake reverses odd rows`() {
   let size = CGSize(width: 400, height: 200)
 
   let ids = [UUID(), UUID(), UUID(), UUID()]
@@ -109,7 +111,7 @@ import Testing
   #expect(placed.map(\.symbolId) == [ids[0], ids[1], ids[2], ids[3], ids[3], ids[2], ids[1], ids[0]])
 }
 
-@Test func shuffleIsDeterministicAndBalanced() async throws {
+@Test func `shuffle is deterministic and balanced`() throws {
   let size = CGSize(width: 400, height: 200)
 
   let ids = [UUID(), UUID(), UUID()]
@@ -150,10 +152,10 @@ import Testing
     counts[placed.symbolId, default: 0] += 1
   }
   let values = counts.values.sorted()
-  #expect(values.last! - values.first! <= 1)
+  #expect(try #require(values.last) - #require(values.first) <= 1)
 }
 
-@Test func randomWeightedPerCellRespectsWeightsAndIsDeterministic() async throws {
+@Test func `random weighted per cell respects weights and is deterministic`() {
   let size = CGSize(width: 300, height: 300)
 
   let ids = [UUID(), UUID(), UUID()]

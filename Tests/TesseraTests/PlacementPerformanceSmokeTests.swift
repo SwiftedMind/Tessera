@@ -4,6 +4,8 @@ import CoreGraphics
 import Foundation
 import SwiftUI
 @testable import Tessera
+@testable import TesseraCore
+@testable import TesseraPlacementEngines
 import Testing
 
 @Test func `organic dense circle workload uses circle fast path`() throws {

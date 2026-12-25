@@ -2,6 +2,8 @@
 
 import CoreGraphics
 import Foundation
+import TesseraCore
+import TesseraPlacementEngines
 
 public extension TesseraRenderer {
   /// The same pattern with a different arrangement in every repeat, for a picture of `size` points.

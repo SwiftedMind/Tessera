@@ -5,6 +5,8 @@ import Foundation
 import SwiftUI
 @testable import Tessera
 import struct Tessera.Pattern
+@testable import TesseraCore
+@testable import TesseraPlacementEngines
 import Testing
 
 struct VariedRepeatsTests {

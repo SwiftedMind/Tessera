@@ -1,6 +1,8 @@
-import Testing
-@testable import Tessera
+// By Dennis Müller
 
-@Test func example() async throws {
-    // Write your test here and use APIs like `#expect(...)` to check expected conditions.
+@testable import Tessera
+import Testing
+
+@Test func example() {
+  // Write your test here and use APIs like `#expect(...)` to check expected conditions.
 }

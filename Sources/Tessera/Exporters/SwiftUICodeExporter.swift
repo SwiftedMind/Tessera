@@ -2,6 +2,8 @@
 
 import CoreGraphics
 import Foundation
+import TesseraCore
+import TesseraPlacementEngines
 
 /// Generates clean, idiomatic SwiftUI + Tessera 6.0 source code reproducing a pattern,
 /// turning Tessera Designer into the visual IDE for the open-source Tessera SDK.

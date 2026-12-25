@@ -3,6 +3,8 @@
 import CoreGraphics
 import Foundation
 import SwiftUI
+import TesseraCore
+import TesseraPlacementEngines
 
 /// Turns any drawn view into reusable vectors.
 ///

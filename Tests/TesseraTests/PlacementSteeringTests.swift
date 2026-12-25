@@ -4,9 +4,11 @@ import CoreGraphics
 import Foundation
 import SwiftUI
 @testable import Tessera
+@testable import TesseraCore
+@testable import TesseraPlacementEngines
 import Testing
 
-@Test func steeringFieldInterpolatesTopToBottomLinearly() async throws {
+@Test func `steering field interpolates top to bottom linearly`() {
   let size = CGSize(width: 100, height: 100)
   let field = PlacementModel.SteeringField(
     values: 0...10,
@@ -36,7 +38,7 @@ import Testing
   #expect(abs(bottom - 10) < 0.000_001)
 }
 
-@Test func steeringFieldHandlesDegenerateAxisByReturningLowerBound() async throws {
+@Test func `steering field handles degenerate axis by returning lower bound`() {
   let size = CGSize(width: 120, height: 80)
   let field = PlacementModel.SteeringField(
     values: 2...8,
@@ -54,7 +56,7 @@ import Testing
   #expect(abs(value - 2) < 0.000_001)
 }
 
-@Test func steeringEasingIsMonotonicAlongAxis() async throws {
+@Test func `steering easing is monotonic along axis`() {
   let size = CGSize(width: 100, height: 100)
   let easings: [PlacementModel.SteeringField.Easing] = [
     .linear,
@@ -89,7 +91,7 @@ import Testing
   }
 }
 
-@Test func organicSteeringIncreasesNearestNeighborDistanceTowardBottom() async throws {
+@Test func `organic steering increases nearest neighbor distance toward bottom`() throws {
   let size = CGSize(width: 300, height: 300)
   let placement = PlacementModel.Organic(
     seed: 99,
@@ -107,8 +109,8 @@ import Testing
       scaleMultiplier: nil,
     ),
   )
-  let symbolDescriptor = makeSteeringSymbolDescriptor(
-    id: UUID(uuidString: "00000000-0000-0000-0000-000000000011")!,
+  let symbolDescriptor = try makeSteeringSymbolDescriptor(
+    id: #require(UUID(uuidString: "00000000-0000-0000-0000-000000000011")),
     collisionShape: .circle(center: .zero, radius: 3),
     resolvedScaleRange: 1...1,
   )
@@ -135,7 +137,7 @@ import Testing
   #expect(bottomAverage > topAverage * 1.2)
 }
 
-@Test func organicScaleSteeringIncreasesAverageScaleTowardBottom() async throws {
+@Test func `organic scale steering increases average scale toward bottom`() throws {
   let size = CGSize(width: 240, height: 240)
   let placement = PlacementModel.Organic(
     seed: 23,
@@ -153,8 +155,8 @@ import Testing
       ),
     ),
   )
-  let symbolDescriptor = makeSteeringSymbolDescriptor(
-    id: UUID(uuidString: "00000000-0000-0000-0000-000000000012")!,
+  let symbolDescriptor = try makeSteeringSymbolDescriptor(
+    id: #require(UUID(uuidString: "00000000-0000-0000-0000-000000000012")),
     collisionShape: .circle(center: .zero, radius: 2),
     resolvedScaleRange: 1...1,
   )
@@ -181,7 +183,7 @@ import Testing
   #expect(bottomAverageScale > topAverageScale * 1.35)
 }
 
-@Test func organicRotationOffsetSteeringIncreasesRotationTowardBottom() async throws {
+@Test func `organic rotation offset steering increases rotation toward bottom`() throws {
   let size = CGSize(width: 220, height: 220)
   let placement = PlacementModel.Organic(
     seed: 88,
@@ -198,8 +200,8 @@ import Testing
       ),
     ),
   )
-  let symbolDescriptor = makeSteeringSymbolDescriptor(
-    id: UUID(uuidString: "00000000-0000-0000-0000-000000000015")!,
+  let symbolDescriptor = try makeSteeringSymbolDescriptor(
+    id: #require(UUID(uuidString: "00000000-0000-0000-0000-000000000015")),
     collisionShape: .circle(center: .zero, radius: 2),
     resolvedScaleRange: 1...1,
   )
@@ -226,7 +228,7 @@ import Testing
   #expect(bottomAverageRotation > topAverageRotation + 0.8)
 }
 
-@Test func organicSteeringRemainsDeterministicForSameSeed() async throws {
+@Test func `organic steering remains deterministic for same seed`() throws {
   let size = CGSize(width: 160, height: 160)
   let placement = PlacementModel.Organic(
     seed: 7,
@@ -239,8 +241,8 @@ import Testing
       scaleMultiplier: .init(values: 0.8...1.2, from: .topLeading, to: .bottomTrailing, easing: .smoothStep),
     ),
   )
-  let symbolDescriptor = makeSteeringSymbolDescriptor(
-    id: UUID(uuidString: "00000000-0000-0000-0000-000000000013")!,
+  let symbolDescriptor = try makeSteeringSymbolDescriptor(
+    id: #require(UUID(uuidString: "00000000-0000-0000-0000-000000000013")),
     collisionShape: .circle(center: .zero, radius: 4),
     resolvedScaleRange: 0.8...1.1,
   )
@@ -268,7 +270,7 @@ import Testing
   #expect(placementSnapshot(placedA) == placementSnapshot(placedB))
 }
 
-@Test func gridScaleSteeringIncreasesScaleAcrossRows() async throws {
+@Test func `grid scale steering increases scale across rows`() throws {
   let size = CGSize(width: 100, height: 100)
   let configuration = PlacementModel.Grid(
     sizing: .count(columns: 1, rows: 5),
@@ -284,8 +286,8 @@ import Testing
       ),
     ),
   )
-  let symbolDescriptor = makeSteeringSymbolDescriptor(
-    id: UUID(uuidString: "00000000-0000-0000-0000-000000000014")!,
+  let symbolDescriptor = try makeSteeringSymbolDescriptor(
+    id: #require(UUID(uuidString: "00000000-0000-0000-0000-000000000014")),
     collisionShape: .circle(center: .zero, radius: 1),
     resolvedScaleRange: 1...1,
   )
@@ -306,10 +308,10 @@ import Testing
   for index in 0..<(sortedScales.count - 1) {
     #expect(sortedScales[index] <= sortedScales[index + 1])
   }
-  #expect(sortedScales.first! < sortedScales.last!)
+  #expect(try #require(sortedScales.first) < #require(sortedScales.last))
 }
 
-@Test func gridRotationMultiplierSteeringIncreasesRotationAcrossColumns() async throws {
+@Test func `grid rotation multiplier steering increases rotation across columns`() throws {
   let size = CGSize(width: 120, height: 40)
   let configuration = PlacementModel.Grid(
     sizing: .count(columns: 5, rows: 1),
@@ -325,8 +327,8 @@ import Testing
       ),
     ),
   )
-  let symbolDescriptor = makeSteeringSymbolDescriptor(
-    id: UUID(uuidString: "00000000-0000-0000-0000-000000000016")!,
+  let symbolDescriptor = try makeSteeringSymbolDescriptor(
+    id: #require(UUID(uuidString: "00000000-0000-0000-0000-000000000016")),
     collisionShape: .circle(center: .zero, radius: 1),
     resolvedScaleRange: 1...1,
     allowedRotationRangeDegrees: 90...90,
@@ -348,7 +350,7 @@ import Testing
   for index in 0..<(sortedRotations.count - 1) {
     #expect(sortedRotations[index] <= sortedRotations[index + 1])
   }
-  #expect(sortedRotations.first! < sortedRotations.last!)
+  #expect(try #require(sortedRotations.first) < #require(sortedRotations.last))
 }
 
 private struct SteeringPlacementSnapshot: Hashable, Sendable {

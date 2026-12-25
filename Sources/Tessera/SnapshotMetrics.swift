@@ -2,6 +2,8 @@
 
 import CoreGraphics
 import Foundation
+import TesseraCore
+import TesseraPlacementEngines
 
 /// Spatial, overlap, and distribution metrics computed from a `TesseraSnapshot`.
 ///

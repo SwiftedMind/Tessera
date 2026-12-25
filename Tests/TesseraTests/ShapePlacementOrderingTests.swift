@@ -3,6 +3,8 @@
 import CoreGraphics
 import SwiftUI
 @testable import Tessera
+@testable import TesseraCore
+@testable import TesseraPlacementEngines
 import Testing
 
 @Test func `placement ordering sorts lower Z index behind higher Z index`() throws {

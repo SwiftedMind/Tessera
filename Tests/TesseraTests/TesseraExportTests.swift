@@ -3,11 +3,12 @@
 import CoreGraphics
 import Foundation
 import SwiftUI
+@testable import Tessera
+@testable import TesseraCore
+import Testing
 #if canImport(UIKit)
 import UIKit
 #endif
-@testable import Tessera
-import Testing
 
 @Test @MainActor func `tile PNG export contains visible pixels`() async throws {
   let tile = makeTestTile()

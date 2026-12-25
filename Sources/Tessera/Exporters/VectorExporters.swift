@@ -4,6 +4,8 @@ import CoreGraphics
 import CoreText
 import Foundation
 import SwiftUI
+import TesseraCore
+import TesseraPlacementEngines
 
 /// Vector exporters for any pattern.
 ///

@@ -4,6 +4,8 @@ import AVFoundation
 import CoreGraphics
 import Foundation
 import SwiftUI
+import TesseraCore
+import TesseraPlacementEngines
 
 /// Canonical Tessera 6.0 alias avoiding module/struct name shadowing in client apps.
 public typealias TesseraPatternMotion = PatternMotion

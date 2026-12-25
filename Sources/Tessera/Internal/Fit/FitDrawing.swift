@@ -1,6 +1,8 @@
 // By Dennis Müller
 
 import SwiftUI
+import TesseraCore
+import TesseraPlacementEngines
 
 extension FitTile {
   /// Draws around the shape's center at the context's origin.

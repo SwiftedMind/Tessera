@@ -3,9 +3,10 @@
 import CoreGraphics
 import Foundation
 @testable import Tessera
+@testable import TesseraPlacementEngines
 import Testing
 
-@Test func symbolPhaseDefaultsToZeroOffset() async throws {
+@Test func `symbol phase defaults to zero offset`() {
   let symbolID = UUID()
   let symbol = makeSymbolDescriptor(id: symbolID)
   let size = CGSize(width: 200, height: 200)
@@ -43,7 +44,7 @@ import Testing
   #expect(withoutPhase.map(\.symbolId) == withZeroPhase.map(\.symbolId))
 }
 
-@Test func symbolPhaseAppliesPerSelectedSymbolID() async throws {
+@Test func `symbol phase applies per selected symbol ID`() {
   let symbolA = makeSymbolDescriptor(id: UUID())
   let symbolB = makeSymbolDescriptor(id: UUID())
   let size = CGSize(width: 400, height: 400)
@@ -72,7 +73,7 @@ import Testing
   #expect(placed[4].position == CGPoint(x: 75, y: 175))
 }
 
-@Test func symbolPhaseSupportsValuesGreaterThanOne() async throws {
+@Test func `symbol phase supports values greater than one`() {
   let symbolID = UUID()
   let size = CGSize(width: 400, height: 100)
   let configuration = PlacementModel.Grid(
@@ -95,7 +96,7 @@ import Testing
   #expect(placed.map(\.position.x) == [175, 275, 375])
 }
 
-@Test func symbolPhaseNaNAndInfinityActAsZero() async throws {
+@Test func `symbol phase na N and infinity act as zero`() {
   let symbolID = UUID()
   let size = CGSize(width: 200, height: 200)
   var phase = PlacementModel.Grid.SymbolPhase(x: 0.2, y: 0.3)
@@ -136,7 +137,7 @@ import Testing
   #expect(placedDefault.map(\.position) == placedWithPhase.map(\.position))
 }
 
-@Test func largeSymbolPhaseCullsInFiniteButWrapsInSeamlessMode() async throws {
+@Test func `large symbol phase culls in finite but wraps in seamless mode`() {
   let symbolID = UUID()
   let size = CGSize(width: 400, height: 100)
   let configuration = PlacementModel.Grid(
@@ -168,7 +169,7 @@ import Testing
   #expect(placedWrapped.map(\.position.x) == [175, 275, 375, 75])
 }
 
-@Test func symbolPhaseWithSubgridsUsesBaseCellUnits() async throws {
+@Test func `symbol phase with subgrids uses base cell units`() {
   let regularID = UUID()
   let subgridID = UUID()
   let size = CGSize(width: 400, height: 200)
@@ -205,7 +206,7 @@ import Testing
   #expect(placed.contains { $0.position == CGPoint(x: 250, y: 50) } == false)
 }
 
-@Test func symbolPhaseWithLocalSubgridGridUsesLocalCellUnits() async throws {
+@Test func `symbol phase with local subgrid grid uses local cell units`() {
   let regularID = UUID()
   let subgridID = UUID()
   let size = CGSize(width: 400, height: 200)

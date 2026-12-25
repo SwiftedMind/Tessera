@@ -2,6 +2,8 @@
 
 import CoreGraphics
 import Foundation
+import TesseraCore
+import TesseraPlacementEngines
 
 /// The symbol occurrence found by `TesseraSnapshot.symbolHit(at:)`.
 public struct TesseraSymbolHit: Hashable, Sendable {
