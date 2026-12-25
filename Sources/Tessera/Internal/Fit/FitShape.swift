@@ -3,6 +3,8 @@
 import Accelerate
 import CoreGraphics
 import SwiftUI
+import TesseraCore
+import TesseraPlacementEngines
 
 /// Where one shape has ink, as the distance to its edge from every point around it.
 ///

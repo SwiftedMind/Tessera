@@ -2,6 +2,8 @@
 
 import CoreGraphics
 import Foundation
+import TesseraCore
+import TesseraPlacementEngines
 
 /// Writes a `VectorScene` as a looping Lottie animation.
 ///

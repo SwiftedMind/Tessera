@@ -2,6 +2,8 @@
 
 import CoreGraphics
 import SwiftUI
+import TesseraCore
+import TesseraPlacementEngines
 
 /// Optional debug overlays for snapshot-backed rendering.
 public struct TesseraDebugOverlay: Hashable, Sendable {

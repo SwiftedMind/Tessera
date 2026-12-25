@@ -3,6 +3,8 @@
 import CoreGraphics
 import Foundation
 import SwiftUI
+import TesseraCore
+import TesseraPlacementEngines
 
 /// Draws debug overlays for grid placement.
 enum GridDebugOverlayRenderer {

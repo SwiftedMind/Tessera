@@ -2,6 +2,8 @@
 
 import CoreGraphics
 import Foundation
+import TesseraCore
+import TesseraPlacementEngines
 
 /// Traces where a grid of values crosses zero, as smooth curves with their corners kept.
 struct FitContour {

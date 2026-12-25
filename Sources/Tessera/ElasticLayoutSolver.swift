@@ -2,6 +2,8 @@
 
 import CoreGraphics
 import Foundation
+import TesseraCore
+import TesseraPlacementEngines
 
 /// Built-in toroidal elastic push-aside solver for direct canvas manipulation across any layer.
 ///

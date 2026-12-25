@@ -4,6 +4,8 @@ import CoreGraphics
 import Foundation
 import SwiftUI
 @testable import Tessera
+@testable import TesseraCore
+@testable import TesseraPlacementEngines
 import Testing
 
 @Suite("Lattice, Symmetry, Fields & Multi-Layer Patterns")

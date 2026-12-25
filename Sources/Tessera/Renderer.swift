@@ -4,6 +4,8 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import SwiftUI
+import TesseraCore
+import TesseraPlacementEngines
 import UniformTypeIdentifiers
 
 /// Snapshot-first Tessera renderer that supports compute-once/render-many workflows.

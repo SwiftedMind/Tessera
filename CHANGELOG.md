@@ -1,3 +1,9 @@
+## [6.1.0]
+
+### Changed
+- Split the `Tessera` package into four internal targets (`TesseraCore`, `TesseraPlacementEngines`, `TesseraCollisionShapeEditor`, and the `Tessera` umbrella) with zero public API changes, cutting incremental rebuilds by ~74–79% and Release builds by ~23% while preserving exact Release placement performance.
+- Simplified `FitInks` ink selection and contrast scoring to eliminate a 213 ms Swift type-checker bottleneck with identical tie-breaking and fallback behavior.
+
 ## [6.0.0]
 
 ### Breaking changes

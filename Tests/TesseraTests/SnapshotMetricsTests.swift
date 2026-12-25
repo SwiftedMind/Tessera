@@ -3,6 +3,7 @@
 import CoreGraphics
 import SwiftUI
 import Tessera
+@testable import TesseraCore
 import Testing
 
 struct SnapshotMetricsTests {

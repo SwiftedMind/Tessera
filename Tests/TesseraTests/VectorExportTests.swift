@@ -4,6 +4,7 @@ import CoreGraphics
 import Foundation
 import SwiftUI
 @testable import Tessera
+@testable import TesseraCore
 import Testing
 
 @MainActor

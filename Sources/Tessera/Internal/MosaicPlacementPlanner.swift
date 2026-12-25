@@ -2,6 +2,8 @@
 
 import CoreGraphics
 import Foundation
+import TesseraCore
+import TesseraPlacementEngines
 
 /// Plans all placement layers (base + mosaics) and assembles a render-ready snapshot.
 struct MosaicPlacementPlanner {

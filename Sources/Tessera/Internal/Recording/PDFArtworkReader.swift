@@ -3,6 +3,8 @@
 import CoreGraphics
 import CoreText
 import Foundation
+import TesseraCore
+import TesseraPlacementEngines
 
 /// Reads the drawing on a one-page PDF written by CoreGraphics as `VectorGraphic` elements centered on zero.
 ///

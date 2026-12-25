@@ -2,6 +2,8 @@
 
 import Accelerate
 import CoreGraphics
+import TesseraCore
+import TesseraPlacementEngines
 
 /// Divides a tile between its shapes: which shape each point is closest to, and how far that shape's ink is.
 ///

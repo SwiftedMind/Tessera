@@ -1,6 +1,8 @@
 // By Dennis Müller
 
 import Foundation
+import TesseraCore
+import TesseraPlacementEngines
 
 /// Chooses tile colors that keep every shape readable.
 struct FitInks {
@@ -39,31 +41,95 @@ struct FitInks {
       1 - 0.2 / $0.lightness,
     ) } ?? Self.black }
     let covered = max(areas.reduce(0, +), 1e-9)
-    let clearest = choices
-      .filter { $0.difference(to: fit.ground) >= 0.1 }
-      .max { first, second in
-        func strength(_ ink: VectorGraphic.RGBA) -> Double {
-          let contrast = shapes.map { Self.contrast(ink, $0) }.min() ?? 1
-          // Where shapes use the whole palette already, the rarest color leaves the large ones to stand out.
-          let lookalikes = zip(shapes, areas).reduce(0) { sum, shape in
-            sum + shape.1 * shape.0.reduce(0) { $0 + $1.amount * max(0, 1 - ink.difference(to: $1.color) / 0.2) }
-          }
-          // A quiet yellow is brown on a dark ground, where other colors keep glowing.
-          let dulls = contrast < 0.08 && ink.isYellow && fit.ground.lightness < 0.6 ? 0.3 : 0
-          return min(contrast, 0.2) * 2 + min(ink.difference(to: fit.ground), 0.4) - lookalikes / covered - dulls
-        }
-        return strength(first) < strength(second)
-      } ?? fit.ground.mixed(with: fit.ground.lightness > 0.5 ? Self.black : .init(red: 1, green: 1, blue: 1), 0.4)
+    let clearest = Self.selectClearestInk(
+      from: choices,
+      ground: fit.ground,
+      shapes: shapes,
+      areas: areas,
+      covered: covered,
+    )
     // A shape in the very same color would get lost, so it stays brighter than what runs around it.
     let isTaken = shapes.contains { colors in
       colors.first.map { $0.amount > 0.6 && $0.color.difference(to: clearest) < 0.08 } ?? false
     }
     print = isTaken ? fit.ground.washed(with: clearest, 0.68) : clearest
-    sharedPaper = choices
-      .filter { ink in ink.difference(to: fit.ground) >= 0.1 }
-      .map { ink in (ink, shapes.map { Self.contrast(ink, $0) }.min() ?? 1) }
-      .filter { $0.1 >= Self.readable }
-      .max { $0.1 < $1.1 }?.0
+    sharedPaper = Self.selectSharedPaper(from: choices, ground: fit.ground, shapes: shapes)
+  }
+
+  private static func selectClearestInk(
+    from choices: [VectorGraphic.RGBA],
+    ground: VectorGraphic.RGBA,
+    shapes: [[FitShape.Share]],
+    areas: [Double],
+    covered: Double,
+  ) -> VectorGraphic.RGBA {
+    var bestInk: VectorGraphic.RGBA?
+    var bestScore = -Double.infinity
+    for ink in choices where ink.difference(to: ground) >= 0.1 {
+      let score = inkStrength(ink, ground: ground, shapes: shapes, areas: areas, covered: covered)
+      if bestInk == nil || score > bestScore {
+        bestInk = ink
+        bestScore = score
+      }
+    }
+    if let bestInk {
+      return bestInk
+    }
+    let fallbackTarget = ground.lightness > 0.5 ? Self.black : VectorGraphic.RGBA(red: 1, green: 1, blue: 1)
+    return ground.mixed(with: fallbackTarget, 0.4)
+  }
+
+  private static func inkStrength(
+    _ ink: VectorGraphic.RGBA,
+    ground: VectorGraphic.RGBA,
+    shapes: [[FitShape.Share]],
+    areas: [Double],
+    covered: Double,
+  ) -> Double {
+    var minContrast: Double?
+    for shape in shapes {
+      let value = Self.contrast(ink, shape)
+      minContrast = minContrast.map { min($0, value) } ?? value
+    }
+    let contrast = minContrast ?? 1
+
+    // Where shapes use the whole palette already, the rarest color leaves the large ones to stand out.
+    var lookalikes = 0.0
+    for (shape, area) in zip(shapes, areas) {
+      var shapeOverlap = 0.0
+      for share in shape {
+        shapeOverlap += share.amount * max(0, 1 - ink.difference(to: share.color) / 0.2)
+      }
+      lookalikes += area * shapeOverlap
+    }
+
+    // A quiet yellow is brown on a dark ground, where other colors keep glowing.
+    let dulls = contrast < 0.08 && ink.isYellow && ground.lightness < 0.6 ? 0.3 : 0
+    return min(contrast, 0.2) * 2 + min(ink.difference(to: ground), 0.4) - lookalikes / covered - dulls
+  }
+
+  private static func selectSharedPaper(
+    from choices: [VectorGraphic.RGBA],
+    ground: VectorGraphic.RGBA,
+    shapes: [[FitShape.Share]],
+  ) -> VectorGraphic.RGBA? {
+    var bestInk: VectorGraphic.RGBA?
+    var bestContrast = -Double.infinity
+    for ink in choices where ink.difference(to: ground) >= 0.1 {
+      var minContrast: Double?
+      for shape in shapes {
+        let value = Self.contrast(ink, shape)
+        minContrast = minContrast.map { min($0, value) } ?? value
+      }
+      let contrast = minContrast ?? 1
+      guard contrast >= Self.readable else { continue }
+
+      if bestInk == nil || contrast > bestContrast {
+        bestInk = ink
+        bestContrast = contrast
+      }
+    }
+    return bestInk
   }
 
   private static let black = VectorGraphic.RGBA(red: 0.07, green: 0.065, blue: 0.08)

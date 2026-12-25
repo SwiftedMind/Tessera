@@ -1,6 +1,8 @@
 // By Dennis Müller
 
 import SwiftUI
+import TesseraCore
+import TesseraPlacementEngines
 
 public extension TesseraSnapshot {
   /// One generated base placement, before edits and before the pattern's shared offset.

@@ -3,6 +3,8 @@
 import CoreGraphics
 import Foundation
 @testable import Tessera
+@testable import TesseraCore
+@testable import TesseraPlacementEngines
 import Testing
 
 @Test func `organic placement is deterministic for same seed`() throws {

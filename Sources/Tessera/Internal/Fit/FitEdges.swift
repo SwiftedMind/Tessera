@@ -1,6 +1,8 @@
 // By Dennis Müller
 
 import CoreGraphics
+import TesseraCore
+import TesseraPlacementEngines
 
 // Reading a placed shape's edge, for links that end there.
 

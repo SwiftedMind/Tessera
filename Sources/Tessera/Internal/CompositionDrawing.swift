@@ -2,6 +2,8 @@
 
 import os
 import SwiftUI
+import TesseraCore
+import TesseraPlacementEngines
 
 extension TesseraComposition {
   func draw(

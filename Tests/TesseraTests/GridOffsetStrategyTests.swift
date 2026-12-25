@@ -3,9 +3,11 @@
 import CoreGraphics
 import Foundation
 @testable import Tessera
+@testable import TesseraCore
+@testable import TesseraPlacementEngines
 import Testing
 
-@Test func rowShiftFractionOneAppliesFullCellShift() async throws {
+@Test func `row shift fraction one applies full cell shift`() {
   let size = CGSize(width: 200, height: 200)
 
   let configuration = PlacementModel.Grid(
@@ -28,7 +30,7 @@ import Testing
   #expect(placed[3].position == CGPoint(x: 50, y: 150))
 }
 
-@Test func rowShiftSupportsValuesGreaterThanOne() async throws {
+@Test func `row shift supports values greater than one`() {
   let size = CGSize(width: 200, height: 200)
 
   let configuration = PlacementModel.Grid(
@@ -49,7 +51,7 @@ import Testing
   #expect(placed[7].position == CGPoint(x: 37.5, y: 150))
 }
 
-@Test func checkerShiftFractionOneAppliesFullCellShift() async throws {
+@Test func `checker shift fraction one applies full cell shift`() {
   let size = CGSize(width: 200, height: 200)
 
   let configuration = PlacementModel.Grid(
@@ -72,7 +74,7 @@ import Testing
   #expect(placed[3].position == CGPoint(x: 150, y: 150))
 }
 
-@Test func rowShiftZeroDoesNotForceEvenRowCountUnderWrapping() async throws {
+@Test func `row shift zero does not force even row count under wrapping`() {
   let size = CGSize(width: 300, height: 300)
 
   let configuration = PlacementModel.Grid(
@@ -91,7 +93,7 @@ import Testing
   #expect(placed.count == 9)
 }
 
-@Test func columnShiftZeroDoesNotForceEvenColumnCountUnderWrapping() async throws {
+@Test func `column shift zero does not force even column count under wrapping`() {
   let size = CGSize(width: 300, height: 300)
 
   let configuration = PlacementModel.Grid(
@@ -110,7 +112,7 @@ import Testing
   #expect(placed.count == 9)
 }
 
-@Test func checkerShiftZeroDoesNotForceEvenCountsUnderWrapping() async throws {
+@Test func `checker shift zero does not force even counts under wrapping`() {
   let size = CGSize(width: 300, height: 300)
 
   let configuration = PlacementModel.Grid(
@@ -129,7 +131,7 @@ import Testing
   #expect(placed.count == 9)
 }
 
-@Test func rowShiftNonZeroForcesEvenRowCountUnderWrapping() async throws {
+@Test func `row shift non zero forces even row count under wrapping`() {
   let size = CGSize(width: 300, height: 300)
 
   let configuration = PlacementModel.Grid(
@@ -148,7 +150,7 @@ import Testing
   #expect(placed.count == 12)
 }
 
-@Test func columnShiftNonZeroForcesEvenColumnCountUnderWrapping() async throws {
+@Test func `column shift non zero forces even column count under wrapping`() {
   let size = CGSize(width: 300, height: 300)
 
   let configuration = PlacementModel.Grid(
@@ -167,7 +169,7 @@ import Testing
   #expect(placed.count == 12)
 }
 
-@Test func checkerShiftNonZeroForcesEvenCountsUnderWrapping() async throws {
+@Test func `checker shift non zero forces even counts under wrapping`() {
   let size = CGSize(width: 300, height: 300)
 
   let configuration = PlacementModel.Grid(
@@ -186,7 +188,7 @@ import Testing
   #expect(placed.count == 16)
 }
 
-@Test func fixedSizingWithNonZeroCheckerShiftDoesNotForceEvenVisibleCountsUnderWrapping() async throws {
+@Test func `fixed sizing with non zero checker shift does not force even visible counts under wrapping`() {
   let configuration = PlacementModel.Grid(
     sizing: .fixed(
       cellSize: CGSize(width: 40, height: 40),
@@ -213,7 +215,7 @@ import Testing
   #expect(placed.count == 9)
 }
 
-@Test func rowShiftNegativeActsAsZero() async throws {
+@Test func `row shift negative acts as zero`() {
   let size = CGSize(width: 300, height: 300)
 
   let configuration = PlacementModel.Grid(
@@ -233,7 +235,7 @@ import Testing
   #expect(placed[3].position == CGPoint(x: 50, y: 150))
 }
 
-@Test func rowShiftNaNActsAsZero() async throws {
+@Test func `row shift na N acts as zero`() {
   let size = CGSize(width: 300, height: 300)
 
   let configuration = PlacementModel.Grid(
@@ -253,7 +255,7 @@ import Testing
   #expect(placed[3].position == CGPoint(x: 50, y: 150))
 }
 
-@Test func largeRowShiftCullsInFiniteButNotInWrapping() async throws {
+@Test func `large row shift culls in finite but not in wrapping`() {
   let size = CGSize(width: 200, height: 200)
 
   let configuration = PlacementModel.Grid(
@@ -281,7 +283,7 @@ import Testing
   #expect(placedWrapped.count == 16)
 }
 
-@Test func gridPlacementRespectsRotationRange() async throws {
+@Test func `grid placement respects rotation range`() {
   let size = CGSize(width: 200, height: 100)
 
   let configuration = PlacementModel.Grid(

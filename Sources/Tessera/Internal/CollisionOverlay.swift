@@ -1,6 +1,8 @@
 // By Dennis Müller
 
 import SwiftUI
+import TesseraCore
+import TesseraPlacementEngines
 
 struct CollisionOverlayShape: Sendable {
   var fillPolygons: [CollisionPolygon]

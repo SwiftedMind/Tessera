@@ -4,6 +4,8 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import SwiftUI
+import TesseraCore
+import TesseraPlacementEngines
 import UniformTypeIdentifiers
 
 /// A snapshot laid out for vector export: each distinct motif once, and every visible copy in drawing order.

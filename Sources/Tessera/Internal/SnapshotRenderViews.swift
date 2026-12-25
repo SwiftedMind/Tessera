@@ -2,6 +2,8 @@
 
 import Foundation
 import SwiftUI
+import TesseraCore
+import TesseraPlacementEngines
 
 /// Repeats a rendered tile symbol to fill available space.
 struct SnapshotTiledCanvasView<Tile: View>: View {
