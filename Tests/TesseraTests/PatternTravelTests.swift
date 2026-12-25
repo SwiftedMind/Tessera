@@ -354,6 +354,26 @@ struct PatternTravelTests {
   }
 
   @Test
+  func `Pieces that cover each other decide which turns look the same`() async throws {
+    func discs(_ colors: [Color]) -> AnyView {
+      AnyView(ZStack {
+        ForEach(Array(zip([-7.0, -7, 7, 7], colors).enumerated()), id: \.offset) { _, disc in
+          Circle().fill(disc.1).frame(width: 26, height: 26).offset(x: disc.0)
+        }
+      }
+      .frame(width: 44, height: 44))
+    }
+    // Each color has the same outlines after half a turn, but the other one is on top then.
+    let uneven = discs([.red, .blue, .blue, .red])
+    let old = try await snapshot([uneven], columns: 3, rotation: .degrees(180) ... .degrees(180))
+    let new = try await snapshot([uneven], columns: 4)
+    try await #expect(difference(travel(old, new), at: 0, from: old, tolerance: 24) < 0.01)
+
+    let flowers = try #require(await reader.scene(of: snapshot([flower], columns: 2)))
+    #expect(flowers.bodies.allSatisfy { $0.artwork.turns == 5 && $0.artwork.mirrorTurn != nil })
+  }
+
+  @Test
   func `Photos travel whole and gather behind a closing window`() async throws {
     let image = try #require(CGContext(
       data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0,

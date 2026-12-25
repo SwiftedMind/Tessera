@@ -238,6 +238,7 @@ final class TravelArtwork: Sendable {
   /// Which turns and mirror images look the same.
   private static func symmetry(of parts: [Part]) -> (turns: Int, mirrorTurn: Double?) {
     let samples = parts.map { part in part.rings.flatMap { TravelOutlines.resample($0, count: 24) } }
+    lazy var coverings = TravelOutlines.coverings(parts)
     func matches(_ map: (Point) -> Point) -> Bool {
       func hasSameInk(_ index: Int, _ other: Part) -> Bool {
         guard parts[index].color == other.color else { return false }
@@ -257,7 +258,19 @@ final class TravelArtwork: Sendable {
           if !isFound { return false }
         }
       }
-      return true
+      // Where two inks lie on each other, the same one has to stay on top.
+      func image(of index: Int) -> Int? {
+        parts.indices.first { other in
+          hasSameInk(index, parts[other]) && samples[index].allSatisfy { sample in
+            parts[other].rings.contains { TravelOutlines.isNear($0, map(sample), 0.02) }
+          }
+        }
+      }
+      return coverings.allSatisfy { below, above in
+        guard let first = image(of: below), let second = image(of: above) else { return false }
+
+        return first < second
+      }
     }
     func rotation(_ angle: Double) -> (Point) -> Point {
       let c = cos(angle), s = sin(angle)

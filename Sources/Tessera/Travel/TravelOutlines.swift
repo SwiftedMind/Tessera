@@ -22,11 +22,33 @@ enum TravelOutlines {
 
   /// Whether any piece lies on another.
   static func overlap(_ parts: some Collection<Part>) -> Bool {
-    let paths = parts.map(\.path), bounds = paths.map(\.boundingBoxOfPath)
-    return paths.indices.contains { index in
-      paths[..<index].indices.contains {
-        bounds[$0].intersects(bounds[index]) && paths[$0].intersects(paths[index], using: .evenOdd)
+    let pieces = parts.map(Piece.init)
+    return pieces.indices.contains { above in pieces[..<above].contains { $0.touches(pieces[above]) } }
+  }
+
+  /// Every pair of pieces in different inks where one lies on the other.
+  static func coverings(_ parts: [Part]) -> [(below: Int, above: Int)] {
+    let pieces = parts.map(Piece.init)
+    return parts.indices.flatMap { above in
+      (0..<above).filter {
+        (parts[$0].color != parts[above].color || parts[$0].shade != parts[above].shade)
+          && pieces[$0].touches(pieces[above])
       }
+      .map { ($0, above) }
+    }
+  }
+
+  private struct Piece {
+    let path: CGPath
+    let bounds: CGRect
+
+    init(_ part: Part) {
+      path = part.path
+      bounds = path.boundingBoxOfPath
+    }
+
+    func touches(_ other: Self) -> Bool {
+      bounds.intersects(other.bounds) && path.intersects(other.path, using: .evenOdd)
     }
   }
 
