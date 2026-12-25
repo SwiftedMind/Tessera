@@ -20,7 +20,7 @@ extension PatternTravel {
     var angle: Double
     var scale: Point
     var opacity: Double
-    var blend = Blend()
+    var blendMode = TesseraBlendMode.normal
   }
 
   struct Front {
@@ -40,17 +40,6 @@ extension PatternTravel {
     /// Back to front.
     var instances: [Instance]
     var layerOpacities: [Double]
-  }
-
-  /// Shapes the canvas finishes together before they meet the ones below.
-  struct FrameLayer {
-    var instances: [Instance]
-    var opacity: Double
-    var blendMode: TesseraBlendMode
-
-    var isSeparate: Bool {
-      opacity < 1 || blendMode != .normal || instances.contains { $0.blend.shape != .normal }
-    }
   }
 
   /// How much shapes draw in while they are between places.
@@ -124,7 +113,7 @@ extension PatternTravel {
       track: index, layer: track.layer, artwork: track.artwork, center: center * size,
       angle: track.angle + track.turn * eased,
       scale: track.fromScale, opacity: track.fromOpacity + (track.toOpacity - track.fromOpacity) * eased,
-      blend: eased < 0.5 ? track.fromBlend : track.toBlend,
+      blendMode: eased < 0.5 ? track.fromBlend : track.toBlend,
     )
     if track.isDrop, let next = track.next {
       change(&instance, track, into: next, at: eased, tuck: tuck)
@@ -220,9 +209,7 @@ extension PatternTravel {
       let speed = ahead[instance.track].map { ($0 - instance.center) / frame.size / step * speed } ?? .zero
       return TravelScene.Body(
         layer: tracks[instance.track].layer, artwork: artwork, center: instance.center, angle: instance.angle,
-        scale: instance.scale, opacity: instance.opacity, blendMode: instance.blend.shape,
-        layerBlend: instance.blend.layer,
-        momentum: speed,
+        scale: instance.scale, opacity: instance.opacity, blendMode: instance.blendMode, momentum: speed,
       )
     }
     return TravelScene(size: frame.size, wraps: wraps, bodies: bodies, layerOpacities: frame.layerOpacities)
@@ -280,18 +267,18 @@ extension PatternTravel {
     let low = Point((-size.width / 2 - pan.width) / zoom, (-size.height / 2 - pan.height) / zoom)
     let high = Point((size.width / 2 - pan.width) / zoom, (size.height / 2 - pan.height) / zoom)
 
-    for layer in frame.layers() {
-      guard layer.isSeparate else {
-        for instance in layer.instances { draw(instance, of: frame, in: context, from: low, to: high) }
+    for shapes in frame.instances.chunked(by: \.layer) {
+      let opacity = frame.layerOpacities[shapes[shapes.startIndex].layer]
+      guard opacity < 1 || shapes.contains(where: { $0.blendMode != .normal }) else {
+        for instance in shapes { draw(instance, of: frame, in: context, from: low, to: high) }
         continue
       }
 
-      // The finished layer fades and blends, so overlapping shapes don't show through each other.
+      // Shapes only blend with their own layer, and don't show through each other while it's translucent.
       var context = context
-      context.opacity = layer.opacity
-      context.blendMode = layer.blendMode.graphicsBlendMode
+      context.opacity = opacity
       context.drawLayer { context in
-        for instance in layer.instances { draw(instance, of: frame, in: context, from: low, to: high) }
+        for instance in shapes { draw(instance, of: frame, in: context, from: low, to: high) }
       }
     }
   }
@@ -323,7 +310,7 @@ extension PatternTravel {
         copy.rotate(by: .radians(instance.angle))
         copy.scaleBy(x: instance.scale.x, y: instance.scale.y)
         copy.opacity = instance.opacity
-        copy.blendMode = instance.blend.shape.graphicsBlendMode
+        copy.blendMode = instance.blendMode.graphicsBlendMode
         draw(instance, in: copy)
       }
     }
@@ -344,22 +331,14 @@ extension PatternTravel {
   }
 }
 
-extension PatternTravel.Frame {
-  /// While a layer changes how it blends, every shape does so on its own time. Those that blend come last.
-  func layers() -> [PatternTravel.FrameLayer] {
-    var layers: [PatternTravel.FrameLayer] = []
-    var index = 0
-    while index < instances.count {
-      let layer = instances[index].layer
-      let end = instances[index...].firstIndex { $0.layer != layer } ?? instances.count
-      let modes = Dictionary(grouping: instances[index..<end], by: \.blend.layer)
-      let order = modes.keys.sorted { ($0 == .normal ? "" : $0.rawValue) < ($1 == .normal ? "" : $1.rawValue) }
-      layers += order.map { mode in
-        .init(instances: modes[mode] ?? [], opacity: layerOpacities[layer], blendMode: mode)
-      }
-      index = end
+private extension Array {
+  func chunked(by key: (Element) -> some Equatable) -> [ArraySlice<Element>] {
+    var chunks: [ArraySlice<Element>] = [], start = startIndex
+    for index in indices where index > start && key(self[index]) != key(self[start]) {
+      chunks.append(self[start..<index])
+      start = index
     }
-    return layers
+    return isEmpty ? [] : chunks + [self[start...]]
   }
 }
 

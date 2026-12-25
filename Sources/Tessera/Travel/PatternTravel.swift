@@ -48,13 +48,6 @@ public struct PatternTravel: Sendable {
 
   enum Role: Sendable { case travel, split, merge, bloom, fold }
 
-  struct Blend: Hashable, Sendable {
-    /// With other shapes of the same layer.
-    var shape = TesseraBlendMode.normal
-    /// How the finished layer blends with the ones below.
-    var layer = TesseraBlendMode.normal
-  }
-
   /// The way of one shape. Positions are unit coordinates measured from the center of the repeat.
   struct Track: Sendable {
     var role: Role
@@ -79,8 +72,8 @@ public struct PatternTravel: Sendable {
     var toOpacity: Double
     var fromRank: Double
     var toRank: Double
-    var fromBlend = Blend()
-    var toBlend = Blend()
+    var fromBlend = TesseraBlendMode.normal
+    var toBlend = TesseraBlendMode.normal
     var momentum = Point.zero
 
     var to: Point { from + way }

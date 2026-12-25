@@ -238,11 +238,13 @@ struct PatternTravelTests {
     #expect(await reader.scene(of: fitted) == nil)
   }
 
-  @Test(arguments: [TesseraBlendMode.normal, .multiply])
-  func `Layers fade and blend as a whole`(blendMode: TesseraBlendMode) async throws {
+  @Test
+  func `Layers fade as a whole`() async throws {
     let disc = AnyView(Circle().fill(.pink).frame(width: 70, height: 70))
     let band = AnyView(Rectangle().fill(.teal).frame(width: 60, height: 30))
-    func layered(_ columns: Int, _ opacity: Double) async throws -> TesseraSnapshot {
+    func layered(
+      _ columns: Int, _ opacity: Double, _ blendMode: TesseraBlendMode = .normal,
+    ) async throws -> TesseraSnapshot {
       try await snapshot([band], columns: 3, layers: [PatternLayer(
         symbols: [TesseraSymbol(collisionShape: .circle(center: .zero, radius: 8)) { disc }],
         placement: .grid(columns: columns, rows: columns, seed: 2), opacity: opacity, blendMode: blendMode,
@@ -254,6 +256,8 @@ struct PatternTravelTests {
     try #expect(difference(travel, at: 1, from: new, tolerance: 8) < 0.01)
     let cut = try #require(PatternTravel(from: travel.interrupted(at: 0), to: travel.interrupted(at: 1)))
     try #expect(difference(cut, at: 0, from: old, tolerance: 8) < 0.01)
+    // The paper takes part in the picture, and a journey doesn't know it.
+    #expect(try await reader.scene(of: layered(4, 0.5, .multiply)) == nil)
   }
 
   @Test
@@ -287,10 +291,12 @@ struct PatternTravelTests {
       .makeSnapshot(mode: .tile(size: CGSize(width: 240, height: 240)), seed: .fixed(1))
     try await #expect(difference(travel(old, snapshot([moon], columns: 4)), at: 0, from: old, tolerance: 8) < 0.01)
 
-    // Faded by its place instead of its artwork.
-    let placed = try await snapshot([AnyView(rings)], columns: 3).posed { _ in TesseraShapePose(opacity: 0.5) }
-    try await #expect(difference(travel(placed, snapshot([moon], columns: 4)), at: 0, from: placed, tolerance: 8) <
-      0.01)
+    // The canvas fades a single shape piece by piece.
+    let pair = AnyView(ZStack { Rectangle().fill(.red); Circle().fill(.blue) }.frame(width: 40, height: 40))
+    let placed = try await snapshot([pair], columns: 3).posed { _ in TesseraShapePose(opacity: 0.5) }
+    try await #expect(
+      difference(travel(placed, snapshot([moon], columns: 4)), at: 0, from: placed, tolerance: 8) < 0.01,
+    )
   }
 
   @Test
@@ -302,6 +308,25 @@ struct PatternTravelTests {
     let travel = try await travel(old, new)
     try #expect(difference(travel, at: 0, from: old, tolerance: 24) < 0.01)
     try #expect(difference(travel, at: 1, from: new, tolerance: 24) < 0.01)
+
+    // Stretched, a gradient isn't round or straight across anymore.
+    for angle in [0.0, 0.7] {
+      let stops: [VectorGraphic.Paint.GradientStop] = [
+        .init(color: .init(red: 1, green: 1, blue: 1), location: 0),
+        .init(color: .init(red: 0.1, green: 0.2, blue: 0.6), location: 1),
+      ]
+      let paint: VectorGraphic.Paint = angle == 0
+        ? .radialGradient(stops: stops, center: .zero, startRadius: 0, endRadius: 10)
+        : .linearGradient(stops: stops, start: CGPoint(x: -10, y: -10), end: CGPoint(x: 10, y: 10))
+      let symbol = Symbol.vector(graphic: VectorGraphic(size: CGSize(width: 44, height: 24), elements: [
+        .group(rotationRadians: angle, scaleX: 2, children: [
+          .shape(path: .ellipse(in: CGRect(x: -10, y: -10, width: 20, height: 20)), fill: paint),
+        ]),
+      ]))
+      let stretched = try await TesseraRenderer(Pattern(symbols: [symbol], placement: .grid(columns: 3, rows: 3)))
+        .makeSnapshot(mode: .tile(size: CGSize(width: 240, height: 240)), seed: .fixed(1))
+      try await #expect(difference(self.travel(stretched, new), at: 0, from: stretched, tolerance: 24) < 0.01)
+    }
 
     // Half filled with a gradient, a plain disc has a direction too.
     let disc = AnyView(Circle().fill(.pink).frame(width: 40, height: 40))

@@ -27,7 +27,7 @@ struct TravelPlanner {
     var angle: Double
     var scale: Point
     var opacity: Double
-    var blend: PatternTravel.Blend
+    var blend: TesseraBlendMode
     var rank: Double
     var momentum: Point
   }
@@ -112,10 +112,7 @@ struct TravelPlanner {
           if scene.wraps { position = TravelMatching.wrapped(position, true) }
           result.append(Body(
             layer: body.layer, artwork: body.artwork, kind: kinds[ObjectIdentifier(body.artwork), default: 0],
-            position: position, angle: angle, scale: Point(x, y), opacity: body.opacity, blend: .init(
-              shape: body.blendMode,
-              layer: body.layerBlend,
-            ),
+            position: position, angle: angle, scale: Point(x, y), opacity: body.opacity, blend: body.blendMode,
             rank: Double(body.layer) + Double(result.count) / total, momentum: body.momentum * scene.size / size,
           ))
         }

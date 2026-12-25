@@ -44,6 +44,7 @@ enum TravelOutlines {
       color.w *= opacity
       guard !rings.isEmpty, color.w > 0.01 else { return }
 
+      if !keepsShape(of: paint, transform) { isExact = false }
       parts.append(Part(rings: rings, color: color, shade: shade(paint, opacity: opacity, transform: transform)))
     }
     for element in elements {
@@ -81,6 +82,25 @@ enum TravelOutlines {
         if own < 1, children.count > 1, isExact, overlap(parts[first...]) { isExact = false }
       }
     }
+  }
+
+  /// A stretched gradient can't be described by two points and two radii anymore.
+  private static func keepsShape(of paint: VectorGraphic.Paint, _ transform: CGAffineTransform) -> Bool {
+    func moved(_ x: Double, _ y: Double) -> Point {
+      Point(transform.a * x + transform.c * y, transform.b * x + transform.d * y)
+    }
+    func length(_ way: Point) -> Double { (way * way).sum().squareRoot() }
+    let along: Point, across: Point
+    switch paint {
+    case .solid: return true
+    case let .linearGradient(_, start, end):
+      let x = end.x - start.x, y = end.y - start.y
+      (along, across) = (moved(x, y), moved(-y, x))
+    case .radialGradient:
+      (along, across) = (moved(1, 0), moved(0, 1))
+      guard abs(length(along) - length(across)) < 0.01 * length(along) else { return false }
+    }
+    return abs((along * across).sum()) < 0.01 * length(along) * length(across) + 1e-12
   }
 
   private static func shade(

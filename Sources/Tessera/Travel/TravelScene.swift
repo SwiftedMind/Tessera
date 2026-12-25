@@ -21,10 +21,8 @@ public struct TravelScene: Sendable {
     /// Points per unit of the artwork. A negative width is a mirror image.
     var scale: Point
     var opacity: Double
-    /// How it blends with shapes of its own layer.
+    /// How it blends with other shapes of its layer.
     var blendMode = TesseraBlendMode.normal
-    /// How its finished layer blends with the ones below.
-    var layerBlend = TesseraBlendMode.normal
     /// How far it would get in the time of a whole journey, at the speed it had when an earlier one was cut short.
     var momentum = Point.zero
   }
@@ -67,13 +65,16 @@ public final class TravelReader {
   }
 
   /// Reads `snapshot`, or returns `nil` when its shapes only make sense where they are: joined to neighbors, cut by a
-  /// cell or a mask, or grown into tiles. Also `nil` when the surrounding task is cancelled.
+  /// cell or a mask, grown into tiles, or in a layer that blends with what lies below, such as the paper. Also `nil`
+  /// when the surrounding task is cancelled.
   public func scene(of snapshot: TesseraSnapshot, colorScheme: ColorScheme = .light) async -> TravelScene? {
     let model = snapshot.renderModel
     guard !snapshot.hasConnectedArtwork, model.fit == nil, model.mosaics.isEmpty,
           model.baseDrawing.placements.count <= Self.maximumShapeCount,
           let (layout, views) = VectorScene.layout(of: snapshot, colorScheme: colorScheme),
-          layout.layers.allSatisfy({ $0.clips.isEmpty && $0.copies.allSatisfy { $0.clip == nil } }) else { return nil }
+          layout.layers
+            .allSatisfy({ $0.blendMode == .normal && $0.clips.isEmpty && $0.copies.allSatisfy { $0.clip == nil } })
+    else { return nil }
 
     var artworks: [Int: TravelArtwork] = [:]
     var isComplete = true
@@ -253,7 +254,7 @@ extension TravelScene {
         bodies.append(Body(
           layer: index, artwork: artwork, center: center, angle: copy.rotation,
           scale: Point(Double(copy.scaleX), Double(copy.scaleY)) * artwork.radius,
-          opacity: copy.opacity, blendMode: copy.blendMode, layerBlend: layer.blendMode,
+          opacity: copy.opacity, blendMode: copy.blendMode,
         ))
       }
     }
@@ -268,8 +269,7 @@ extension TravelScene: Equatable {
       && first.layerOpacities == second.layerOpacities
       && zip(first.bodies, second.bodies).allSatisfy { a, b in
         a.center == b.center && a.angle == b.angle && a.scale == b.scale && a.opacity == b.opacity
-          && a.layer == b.layer && a.blendMode == b.blendMode && a.layerBlend == b.layerBlend
-          && a.artwork.looksLike(b.artwork)
+          && a.layer == b.layer && a.blendMode == b.blendMode && a.artwork.looksLike(b.artwork)
       }
   }
 }
