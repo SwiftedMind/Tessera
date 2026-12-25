@@ -15,8 +15,29 @@ import TesseraPlacementEngines
 enum ArtworkRecorder {
   /// Vectors that draw the same picture as `view`, or `nil` when the artwork can't be described that way.
   static func record(_ view: some View, colorScheme: ColorScheme = .light) -> VectorGraphic? {
-    guard let recording = read(view, colorScheme: colorScheme),
-          matches(recording.graphic, view: view, colorScheme: colorScheme,
+    guard let page = page(of: view, colorScheme: colorScheme),
+          let proof = proof(of: view, size: page.size, colorScheme: colorScheme) else { return nil }
+
+    return graphic(on: page, matching: proof)
+  }
+
+  /// SwiftUI's drawing of a view, before anything has been read from it.
+  struct Page: Sendable {
+    var data: Data
+    var size: CGSize
+  }
+
+  /// A view the way it looks on screen, to hold a recording against.
+  struct Proof: @unchecked Sendable {
+    var image: CGImage
+    var scale: CGFloat
+    var padded: CGSize
+  }
+
+  /// The part of `record` that doesn't need SwiftUI, so it can run in the background.
+  nonisolated static func graphic(on page: Page, matching proof: Proof) -> VectorGraphic? {
+    guard let recording = read(page),
+          matches(recording.graphic, proof: proof,
                   // On screen, letters are thickened and moved to whole pixels.
                   tolerance: recording.hasText ? 0.12 : 0.01) else { return nil }
 
@@ -52,6 +73,10 @@ enum ArtworkRecorder {
   // MARK: - Reading
 
   private static func read(_ view: some View, colorScheme: ColorScheme) -> (graphic: VectorGraphic, hasText: Bool)? {
+    page(of: view, colorScheme: colorScheme).flatMap(read)
+  }
+
+  static func page(of view: some View, colorScheme: ColorScheme) -> Page? {
     let renderer = ImageRenderer(content: view.environment(\.colorScheme, colorScheme))
     // Text settles on whole pixels of this scale, so use the one it's usually seen at.
     renderer.scale = 2
@@ -69,11 +94,15 @@ enum ArtworkRecorder {
       context.endPDFPage()
       context.closePDF()
     }
-    guard let provider = CGDataProvider(data: data),
-          let page = CGPDFDocument(provider)?.page(at: 1) else { return nil }
+    return data.length > 0 ? Page(data: data as Data, size: size) : nil
+  }
 
-    let reader = PDFArtworkReader(size: size)
-    return reader.read(page).map { (VectorGraphic(size: size, elements: $0), reader.hasText) }
+  private nonisolated static func read(_ page: Page) -> (graphic: VectorGraphic, hasText: Bool)? {
+    guard let provider = CGDataProvider(data: page.data as CFData),
+          let drawing = CGPDFDocument(provider)?.page(at: 1) else { return nil }
+
+    let reader = PDFArtworkReader(size: page.size)
+    return reader.read(drawing).map { (VectorGraphic(size: page.size, elements: $0), reader.hasText) }
   }
 
   static func hasSize(_ view: some View) -> Bool {
@@ -111,19 +140,17 @@ enum ArtworkRecorder {
     return renderer.cgImage
   }
 
-  private static func matches(
-    _ graphic: VectorGraphic,
-    view: some View,
-    colorScheme: ColorScheme,
-    tolerance: Double,
-  ) -> Bool {
-    let padded = paddedSize(for: graphic.size)
+  static func proof(of view: some View, size: CGSize, colorScheme: ColorScheme) -> Proof? {
+    let padded = paddedSize(for: size)
     // Whole scales keep both drawings on the same pixels.
     let longest = max(padded.width, padded.height)
     let scale: CGFloat = longest <= 256 ? 2 : longest <= 1024 ? 1 : 0.5
-    guard let original = render(view, size: graphic.size, padded: padded, scale: scale, colorScheme: colorScheme)
-    else { return false }
+    return render(view, size: size, padded: padded, scale: scale, colorScheme: colorScheme)
+      .map { Proof(image: $0, scale: scale, padded: padded) }
+  }
 
+  private nonisolated static func matches(_ graphic: VectorGraphic, proof: Proof, tolerance: Double) -> Bool {
+    let original = proof.image, padded = proof.padded, scale = proof.scale
     let width = original.width, height = original.height
     let drawn = pixels(width: width, height: height) { context in
       context.scaleBy(x: scale, y: scale)
@@ -164,7 +191,7 @@ enum ArtworkRecorder {
     return Double(different) <= Double(inked) * tolerance
   }
 
-  private static func pixels(width: Int, height: Int, draw: (CGContext) -> Void) -> [UInt8] {
+  nonisolated static func pixels(width: Int, height: Int, draw: (CGContext) -> Void) -> [UInt8] {
     var bytes = [UInt8](repeating: 0, count: width * height * 4)
     bytes.withUnsafeMutableBytes { buffer in
       guard let space = CGColorSpace(name: CGColorSpace.sRGB),

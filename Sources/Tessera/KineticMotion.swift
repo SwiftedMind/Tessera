@@ -233,6 +233,11 @@ private extension TesseraSnapshot {
 
 /// Generalized toroidal transition solver interpolating smoothly between ANY two `TesseraSnapshot`s
 /// (arbitrary counts, multiple layers, enter/exit bloom, flips, scale, rotation, morph, and opacity).
+@available(
+  *,
+  deprecated,
+  message: "Use PatternTravel. It also handles other shapes, other tile sizes and interruptions."
+)
 public struct TesseraSnapshotTransition: Sendable {
   private struct LayerRoute: Sendable {
     let targetIndex: Int

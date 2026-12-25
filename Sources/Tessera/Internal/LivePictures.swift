@@ -161,7 +161,8 @@ final class LivePictureStore {
     entries.reduce(entry.pictures.bytes) { $0 + ($1.key == layer ? 0 : $1.value.pictures.bytes) }
   }
 
-  /// Pictures what `snapshot` draws and has no sharp picture yet. Stops after `time` and goes on with the next frame.
+  /// Pictures what `snapshot` draws and has no sharp picture yet. Stops after `time` and goes on with the next frame,
+  /// but makes at least one.
   func prepare(
     for snapshot: TesseraSnapshot, in environment: EnvironmentValues, zoom: CGFloat = 1,
     within time: Duration = timePerFrame,
@@ -179,7 +180,9 @@ final class LivePictureStore {
     entries = entries.filter { layers.contains($0.key) }
 
     let start = ContinuousClock.now
-    var isWithinTime: Bool { ContinuousClock.now - start < time }
+    let count = pictureCount
+    // On a slow device, getting ready can take all the time there is. Make a picture anyway, or none would ever be.
+    var isWithinTime: Bool { pictureCount == count || ContinuousClock.now - start < time }
     for (layer, drawing) in drawings {
       var entry = entries[layer].flatMap {
         $0.symbols.sharesStorage(with: drawing.sourceSymbols) && $0.pins.sharesStorage(with: drawing.pinnedSymbols)

@@ -186,8 +186,8 @@ struct LiveViewTests {
   func `Shapes of a wrapped grid stay while their pictures are missing`() async throws {
     let frame = try await grid([.parametric { Self.dot(radius: 3 + 6 * ($0.morphProgress ?? 0)) }])
       .at(time: 0.3, motion: .bloomWave())
-    let store = LivePictureStore()
-    store.prepare(for: frame, in: environment, within: .zero)
+    let store = LivePictureStore(maximumBytes: 0)
+    store.prepare(for: frame, in: environment)
     #expect(store.pictureCount == 0)
     #expect(store.pictures[.base]?.flipBooks.isEmpty == false)
     #expect(try imagesArePixelEqual(
@@ -214,6 +214,16 @@ struct LiveViewTests {
       #expect(prepare(store, for: frame) > count)
       #expect(try share(ofPixelsIn: image(TesseraSnapshotView(snapshot: frame, pictures: store.pictures)),
                         missingFrom: exact) < 0.0005, "\(motion)")
+    }
+  }
+
+  @Test
+  func `Every frame makes a picture, however slow the device is`() async throws {
+    let frame = try await grid([leaf(.green), leaf(.red), leaf(.blue)])
+    let store = LivePictureStore()
+    for count in 1...3 {
+      store.prepare(for: frame, in: environment, within: .zero)
+      #expect(store.pictureCount == count)
     }
   }
 

@@ -1,11 +1,15 @@
-## [Unreleased]
+## [6.2.0]
 
 ### Added
 - **Live view.** `TesseraLiveView` plays a `PatternMotion`, or draws whatever snapshot you return for each moment. It pictures each distinct shape once and moves the pictures, so thousands of detailed shapes stay smooth, with up to 120 frames per second on iPhone. Paused, it draws exactly what `TesseraSnapshotView` draws.
 - **Poses.** `TesseraSnapshot.posed(_:)` moves, turns, scales, fades and morphs single shapes without placing the pattern again, fast enough to follow a finger.
+- **Travel between patterns.** `PatternTravel` moves every shape of one pattern to its place in any other, even when their shapes, counts, layers and repeats differ. A shape that becomes another gathers into a round drop and opens as the new one. Leftover shapes slip under a neighbor. Symmetries both patterns share hold all the way. Progress can follow a finger, turn around or be cut short by the next journey, and both ends are the exact patterns. `TravelReader` reads snapshots in the background and remembers their drawings.
 
 ### Changed
 - Looping MP4 exports of a snapshot or a star layout picture each shape once. A video of shapes with fine detail or soft shadows finishes several times faster.
+
+### Deprecated
+- `TesseraSnapshotTransition`. Use `PatternTravel`, which also handles different shapes, layers and repeats.
 
 ### Fixed
 - `PatternMotion.bloomWave` and `.colorTide` now reach symbols made of SwiftUI views. Only vector symbols followed them before.
