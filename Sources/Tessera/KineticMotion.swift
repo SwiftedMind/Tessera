@@ -103,6 +103,17 @@ extension PatternMotion {
     case let .composite(motions): motions.contains(where: \.movesInPlace)
     }
   }
+
+  /// Whether shapes change their form or their color, wherever they are.
+  var changesArtwork: (form: Bool, color: Bool) {
+    switch self {
+    case .bloomWave: (true, false)
+    case .colorTide: (false, true)
+    case .still, .breathe, .sway, .drift, .kaleidoscopeTurn, .unfoldMotifByMotif: (false, false)
+    case let .composite(motions):
+      (motions.contains(where: \.changesArtwork.form), motions.contains(where: \.changesArtwork.color))
+    }
+  }
 }
 
 public extension TesseraSnapshot {
@@ -164,6 +175,8 @@ public extension TesseraSnapshot {
         placement.animationTime = t
         applyOne(motion, to: &placement, index: index)
       }
+      let changes = motion.changesArtwork
+      updated.updateVariants(formMoves: changes.form, colorMoves: changes.color, time: t)
       return updated
     }
 
@@ -178,7 +191,7 @@ public extension TesseraSnapshot {
   }
 }
 
-private extension SnapshotLayerDrawing {
+extension SnapshotLayerDrawing {
   mutating func updatePlacements(_ update: (_ index: Int, _ placement: inout SnapshotPlacementDescriptor) -> Void) {
     for index in placements.indices { update(index, &placements[index]) }
     for index in entries.indices {
@@ -499,10 +512,15 @@ public enum TesseraKineticExporter {
     backgroundColor: Color? = nil,
   ) async throws -> URL {
     let size = snapshot.size.cropped(toProportionsOf: pixelSize)
+    let pictures = LivePictureStore()
     return try await exportLoopingMP4(
       to: outputURL, size: size, pixelSize: pixelSize, durationSeconds: durationSeconds,
       framesPerSecond: framesPerSecond,
-    ) { FrameView(snapshot: snapshot.at(time: $0, motion: motion), size: size, background: backgroundColor) }
+    ) {
+      let snapshot = snapshot.at(time: $0, motion: motion)
+      pictures.prepare(for: snapshot, scale: pixelSize.width / size.width)
+      return FrameView(snapshot: snapshot, pictures: pictures.pictures, size: size, background: backgroundColor)
+    }
   }
 
   /// Exports a star layout that rearranges itself as a seamless looping MP4 video.
@@ -519,22 +537,25 @@ public enum TesseraKineticExporter {
     backgroundColor: Color? = nil,
   ) async throws -> URL {
     let size = loop.size.cropped(toProportionsOf: pixelSize)
+    let pictures = LivePictureStore()
     return try await exportLoopingMP4(
       to: outputURL, size: size, pixelSize: pixelSize, durationSeconds: durationSeconds ?? loop.duration,
       framesPerSecond: framesPerSecond,
     ) { time in
       let snapshot = await Task.detached { loop.snapshot(at: time) }.value
-      return FrameView(snapshot: snapshot, size: size, background: backgroundColor)
+      pictures.prepare(for: snapshot, scale: pixelSize.width / size.width)
+      return FrameView(snapshot: snapshot, pictures: pictures.pictures, size: size, background: backgroundColor)
     }
   }
 
   private struct FrameView: View {
     let snapshot: TesseraSnapshot
+    let pictures: [LivePictureStore.Layer: LayerPictures]
     let size: CGSize
     let background: Color?
 
     var body: some View {
-      TesseraSnapshotView(snapshot: snapshot)
+      TesseraSnapshotView(snapshot: snapshot, pictures: pictures)
         .frame(width: snapshot.size.width, height: snapshot.size.height)
         .frame(width: size.width, height: size.height)
         .background(background ?? .clear)

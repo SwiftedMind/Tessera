@@ -118,11 +118,9 @@ extension SnapshotLayerDrawing {
     if distance > 3 * extent { return nil }
     if distance < -extent { return { _ in }}
     let tile = TesseraTile(copy, origin: origin, boundary: boundary)
-    if let count = variantCounts[copy.symbolID], case let .generated(p, _) = entries[copy.id.placement] {
-      let bucket = Self.variantBucket(for: p, variantCount: count)
-      if case let .connected(_, _, _, resolved) = styles[.generatedVariant(copy.symbolID, bucket)] {
-        return resolved(tile)
-      }
+    if case let .generated(p, _) = entries[copy.id.placement], let bucket = variantBucket(for: p),
+       case let .connected(_, _, _, resolved) = styles[.generatedVariant(copy.symbolID, bucket)] {
+      return resolved(tile)
     }
     return plan(tile)
   }

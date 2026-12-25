@@ -244,10 +244,8 @@ extension VectorScene {
           motif = symbol.resolvedVectorGraphic(for: placement.context(in: size)).flatMap {
             recorder.motif(for: $0, tint: placement.tint)
           }
-        } else if let count = drawing.variantCounts[symbol.id] {
-          let key = SnapshotRenderSymbolKey.generatedVariant(
-            symbol.id, SnapshotLayerDrawing.variantBucket(for: placement, variantCount: count),
-          )
+        } else if let bucket = drawing.variantBucket(for: placement) {
+          let key = SnapshotRenderSymbolKey.generatedVariant(symbol.id, bucket)
           motif = variants[key].flatMap { variant in
             recorder.motif(for: key, tint: placement.tint) { AnyView(symbol.makeView(context: variant.context)) }
           }

@@ -99,6 +99,13 @@ public struct TesseraSnapshotView: View {
   public var debugOverlay: TesseraDebugOverlay
   /// Symbols kept at full opacity while all others are dimmed, set through `emphasizingSymbols(_:dimmedOpacity:)`.
   var symbolEmphasis: SnapshotSymbolEmphasis?
+  /// Drawn in place of the symbols they show.
+  private var pictures: [LivePictureStore.Layer: LayerPictures] = [:]
+
+  init(snapshot: TesseraSnapshot, pictures: [LivePictureStore.Layer: LayerPictures]) {
+    self.init(snapshot: snapshot)
+    self.pictures = pictures
+  }
 
   /// Creates a snapshot-backed render view.
   public init(
@@ -119,6 +126,7 @@ public struct TesseraSnapshotView: View {
         rendersAsynchronously: rendersAsynchronously,
         debugOverlay: debugOverlay,
         symbolEmphasis: symbolEmphasis,
+        pictures: pictures,
       )
       .frame(width: snapshot.size.width, height: snapshot.size.height)
 
@@ -128,6 +136,7 @@ public struct TesseraSnapshotView: View {
         rendersAsynchronously: rendersAsynchronously,
         debugOverlay: debugOverlay,
         symbolEmphasis: symbolEmphasis,
+        pictures: pictures,
       )
       .frame(width: snapshot.size.width, height: snapshot.size.height)
 
@@ -139,6 +148,7 @@ public struct TesseraSnapshotView: View {
           rendersAsynchronously: rendersAsynchronously,
           debugOverlay: debugOverlay,
           symbolEmphasis: symbolEmphasis,
+          pictures: pictures,
         )
         .frame(width: tileSize.width, height: tileSize.height),
         rendersAsynchronously: rendersAsynchronously,

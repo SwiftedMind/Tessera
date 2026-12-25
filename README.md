@@ -44,6 +44,7 @@ Tessera is a Swift package for building seamless, repeating patterns from regula
   - [Spatial steering](#spatial-steering)
   - [Pinned symbols](#pinned-symbols)
   - [Snapshot-first rendering](#snapshot-first-rendering)
+  - [Patterns that move](#patterns-that-move)
   - [Make room in a repeating pattern](#make-room-in-a-repeating-pattern)
   - [Exporting](#exporting)
   - [Collision Shape Editor](#collision-shape-editor)
@@ -688,6 +689,38 @@ for try await event in renderer.makeSnapshotEvents(
   print(event)
 }
 ```
+
+### Patterns that move
+
+`TesseraLiveView` plays a motion over a snapshot. It draws each distinct shape to a picture once and then only moves the pictures, so thousands of shapes stay smooth however detailed they are. Paused, it draws exactly what `TesseraSnapshotView` draws.
+
+```swift
+struct LivingPattern: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  let snapshot: TesseraSnapshot
+
+  var body: some View {
+    TesseraLiveView(snapshot: snapshot, motion: .sway(angleDegrees: 12), loopDuration: 6, isPaused: reduceMotion)
+  }
+}
+```
+
+For a finger or a transition, return the pattern for each moment yourself. `posed(_:)` changes single shapes without placing them again:
+
+```swift
+TesseraLiveView { time in
+  snapshot.posed { shape in
+    let distance = hypot(shape.center.x - finger.x, shape.center.y - finger.y)
+    let pull = max(0, 1 - distance / 140)
+    return TesseraShapePose(rotation: .degrees(40 * pull * sin(time * 3)), scale: 1 + 0.3 * pull)
+  }
+}
+```
+
+- To reach 120 frames per second on iPhone, add `CADisableMinimumFrameDurationOnPhone` to your app's Info.plist and set it to `YES`.
+- Pass `zoom` when the view is shown larger than its own size, so the pictures stay sharp.
+- Views inside a symbol that animate on their own stand still while the pattern moves. Let them follow `SymbolPlacementContext` instead.
+- Connected shapes grow their links again in every frame, which is the most expensive part of a moving pattern. Other Fit tiles stay in place.
 
 ### Make room in a repeating pattern
 
