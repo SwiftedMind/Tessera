@@ -62,13 +62,13 @@ struct PatternTravelTests {
   }
 
   /// The share of values that differ clearly. Edges are flattened a little differently, so none is ever zero.
-  private func difference(_ travel: PatternTravel, at progress: Double,
-                          from snapshot: TesseraSnapshot) throws -> Double {
+  private func difference(_ travel: PatternTravel, at progress: Double, from snapshot: TesseraSnapshot,
+                          tolerance: Int = 60) throws -> Double {
     let first = try pixels(Canvas { context, size in
       travel.draw(in: context, size: size, at: progress, pace: .wave(origin: SIMD2(0.2, 0.1), share: 0.34))
     }, size: snapshot.size)
     let second = try pixels(TesseraSnapshotView(snapshot: snapshot), size: snapshot.size)
-    let different = zip(first, second).count { abs(Int($0) - Int($1)) > 60 }
+    let different = zip(first, second).count { abs(Int($0) - Int($1)) > tolerance }
     return Double(different) / Double(first.count)
   }
 
@@ -216,7 +216,7 @@ struct PatternTravelTests {
         .map { travel.tracks[$0.track].layer }
       #expect(layers == layers.sorted())
     }
-    #expect(travel.interrupted(at: 0.5).layerCount == 2)
+    #expect(travel.interrupted(at: 0.5).layerOpacities.count == 2)
   }
 
   @Test
@@ -236,6 +236,77 @@ struct PatternTravelTests {
       placement: .grid(columns: 3, rows: 3), fit: PatternFit(inks: [.init(red: 0.2, green: 0.4, blue: 0.6)]),
     )).makeSnapshot(mode: .tile(size: CGSize(width: 240, height: 240)), seed: .fixed(1))
     #expect(await reader.scene(of: fitted) == nil)
+  }
+
+  @Test(arguments: [TesseraBlendMode.normal, .multiply])
+  func `Layers fade and blend as a whole`(blendMode: TesseraBlendMode) async throws {
+    let disc = AnyView(Circle().fill(.pink).frame(width: 70, height: 70))
+    let band = AnyView(Rectangle().fill(.teal).frame(width: 60, height: 30))
+    func layered(_ columns: Int, _ opacity: Double) async throws -> TesseraSnapshot {
+      try await snapshot([band], columns: 3, layers: [PatternLayer(
+        symbols: [TesseraSymbol(collisionShape: .circle(center: .zero, radius: 8)) { disc }],
+        placement: .grid(columns: columns, rows: columns, seed: 2), opacity: opacity, blendMode: blendMode,
+      )])
+    }
+    let old = try await layered(4, 0.5), new = try await layered(5, 0.8)
+    let travel = try await travel(old, new)
+    try #expect(difference(travel, at: 0, from: old, tolerance: 8) < 0.01)
+    try #expect(difference(travel, at: 1, from: new, tolerance: 8) < 0.01)
+    let cut = try #require(PatternTravel(from: travel.interrupted(at: 0), to: travel.interrupted(at: 1)))
+    try #expect(difference(cut, at: 0, from: old, tolerance: 8) < 0.01)
+  }
+
+  @Test
+  func `Overlapping pieces fade together`() async throws {
+    let rings = ZStack {
+      Circle().fill(.pink).frame(width: 30, height: 30).offset(x: -6)
+      Circle().fill(.pink).frame(width: 30, height: 30).offset(x: 6)
+    }
+    .frame(width: 44, height: 44)
+    let faded = AnyView(rings.compositingGroup().opacity(0.5))
+    let blended = AnyView(ZStack {
+      rings
+      Circle().fill(.teal).frame(width: 20, height: 20).blendMode(.multiply)
+    })
+    for view in [faded, blended] {
+      let old = try await snapshot([view], columns: 3), new = try await snapshot([moon], columns: 4)
+      try await #expect(difference(travel(old, new), at: 0, from: old, tolerance: 8) < 0.01)
+    }
+
+    let graphic = VectorGraphic(size: CGSize(width: 44, height: 44), elements: [.group(
+      opacity: 0.5,
+      children: [-6.0, 6].map { x in
+        .shape(
+          path: .ellipse(in: CGRect(x: x - 15, y: -15, width: 30, height: 30)),
+          fill: .solid(.init(red: 0.8, green: 0.2, blue: 0.4)),
+        )
+      },
+    )])
+    let symbol = Symbol.vector(graphic: graphic)
+    let old = try await TesseraRenderer(Pattern(symbols: [symbol], placement: .grid(columns: 3, rows: 3)))
+      .makeSnapshot(mode: .tile(size: CGSize(width: 240, height: 240)), seed: .fixed(1))
+    try await #expect(difference(travel(old, snapshot([moon], columns: 4)), at: 0, from: old, tolerance: 8) < 0.01)
+
+    // Faded by its place instead of its artwork.
+    let placed = try await snapshot([AnyView(rings)], columns: 3).posed { _ in TesseraShapePose(opacity: 0.5) }
+    try await #expect(difference(travel(placed, snapshot([moon], columns: 4)), at: 0, from: placed, tolerance: 8) <
+      0.01)
+  }
+
+  @Test
+  func `Gradients keep the direction they face`() async throws {
+    let ball = AnyView(Circle().fill(LinearGradient(colors: [.white, .black], startPoint: .top, endPoint: .bottom))
+      .frame(width: 40, height: 40))
+    let old = try await snapshot([ball], columns: 3, rotation: .degrees(80) ... .degrees(100))
+    let new = try await snapshot([ball], columns: 4)
+    let travel = try await travel(old, new)
+    try #expect(difference(travel, at: 0, from: old, tolerance: 24) < 0.01)
+    try #expect(difference(travel, at: 1, from: new, tolerance: 24) < 0.01)
+
+    // Half filled with a gradient, a plain disc has a direction too.
+    let disc = AnyView(Circle().fill(.pink).frame(width: 40, height: 40))
+    let filling = try await self.travel(snapshot([disc], columns: 3), new).interrupted(at: 0.5)
+    #expect(filling.bodies.allSatisfy { $0.artwork.turns == 1 })
   }
 
   @Test

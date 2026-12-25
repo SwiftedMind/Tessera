@@ -12,15 +12,27 @@ enum TravelOutlines {
   // MARK: - Reading
 
   /// Every inked piece from back to front. Holes and islands share the even-odd rule.
-  static func parts(of graphic: VectorGraphic) -> [Part] {
-    var parts: [Part] = []
-    collect(graphic.elements, transform: .identity, opacity: 1, clip: nil, into: &parts)
-    return parts
+  ///
+  /// Not `isExact` when pieces fade or blend as a group, which they can't do one by one.
+  static func parts(of graphic: VectorGraphic) -> (parts: [Part], isExact: Bool) {
+    var parts: [Part] = [], isExact = true
+    collect(graphic.elements, transform: .identity, opacity: 1, clip: nil, into: &parts, isExact: &isExact)
+    return (parts, isExact)
+  }
+
+  /// Whether any piece lies on another.
+  static func overlap(_ parts: some Collection<Part>) -> Bool {
+    let paths = parts.map(\.path), bounds = paths.map(\.boundingBoxOfPath)
+    return paths.indices.contains { index in
+      paths[..<index].indices.contains {
+        bounds[$0].intersects(bounds[index]) && paths[$0].intersects(paths[index], using: .evenOdd)
+      }
+    }
   }
 
   private static func collect(
     _ elements: [VectorGraphic.Element], transform: CGAffineTransform, opacity: Double, clip: CGPath?,
-    into parts: inout [Part],
+    into parts: inout [Part], isExact: inout Bool,
   ) {
     func add(_ path: CGPath, _ paint: VectorGraphic.Paint, _ opacity: Double) {
       var transform = transform
@@ -35,8 +47,11 @@ enum TravelOutlines {
       parts.append(Part(rings: rings, color: color, shade: shade(paint, opacity: opacity, transform: transform)))
     }
     for element in elements {
+      let first = parts.count
       switch element {
-      case let .shape(path, fill, eoFill, stroke, own, _):
+      case let .shape(path, fill, eoFill, stroke, own, blendMode):
+        // Over nothing, every blend mode looks the same.
+        if blendMode != .normal, first > 0 { isExact = false }
         let path = path.makeCGPath()
         if let fill, fill.isVisible {
           add(path.normalized(using: eoFill ? .evenOdd : .winding), fill, opacity * own)
@@ -50,7 +65,7 @@ enum TravelOutlines {
           ).normalized(using: .winding), stroke.paint, opacity * own)
         }
 
-      case let .group(translation, rotation, scaleX, scaleY, own, _, clipPath, children):
+      case let .group(translation, rotation, scaleX, scaleY, own, blendMode, clipPath, children):
         let inner = CGAffineTransform(translationX: translation.x, y: translation.y)
           .rotated(by: rotation).scaledBy(x: scaleX, y: scaleY).concatenating(transform)
         var childClip = clip
@@ -59,7 +74,11 @@ enum TravelOutlines {
           let own = clipPath.makeCGPath().copy(using: &inner)
           childClip = own.map { own in clip.map { own.intersection($0, using: .winding) } ?? own } ?? clip
         }
-        collect(children, transform: inner, opacity: opacity * own, clip: childClip, into: &parts)
+        collect(
+          children, transform: inner, opacity: opacity * own, clip: childClip, into: &parts, isExact: &isExact,
+        )
+        if blendMode != .normal, first > 0 { isExact = false }
+        if own < 1, children.count > 1, isExact, overlap(parts[first...]) { isExact = false }
       }
     }
   }

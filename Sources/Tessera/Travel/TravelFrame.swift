@@ -9,6 +9,7 @@ extension PatternTravel {
   /// One shape to draw.
   struct Instance {
     var track: Int
+    var layer: Int
     var artwork: TravelArtwork
     /// How far it has gathered into its drop, from 0 to 1.
     var gathered = 0.0
@@ -19,7 +20,7 @@ extension PatternTravel {
     var angle: Double
     var scale: Point
     var opacity: Double
-    var blendMode = TesseraBlendMode.normal
+    var blend = Blend()
   }
 
   struct Front {
@@ -38,6 +39,18 @@ extension PatternTravel {
     var size: Point
     /// Back to front.
     var instances: [Instance]
+    var layerOpacities: [Double]
+  }
+
+  /// Shapes the canvas finishes together before they meet the ones below.
+  struct FrameLayer {
+    var instances: [Instance]
+    var opacity: Double
+    var blendMode: TesseraBlendMode
+
+    var isSeparate: Bool {
+      opacity < 1 || blendMode != .normal || instances.contains { $0.blend.shape != .normal }
+    }
   }
 
   /// How much shapes draw in while they are between places.
@@ -77,7 +90,10 @@ extension PatternTravel {
       instances.append((track.fromRank + (track.toRank - track.fromRank) * depth, instance))
     }
     instances.sort { ($0.rank, $0.instance.track) < ($1.rank, $1.instance.track) }
-    return Frame(size: size, instances: instances.map(\.instance))
+    return Frame(
+      size: size, instances: instances.map(\.instance),
+      layerOpacities: layerOpacities.map { $0.from + ($0.to - $0.from) * Self.ease(whole) },
+    )
   }
 
   private func instance(_ index: Int, _ track: Track, at time: Double, whole: Double, size: Point) -> Instance? {
@@ -105,9 +121,10 @@ extension PatternTravel {
     let tuck = 1 - Self.tuck * arc * abs(track.bow)
 
     var instance = Instance(
-      track: index, artwork: track.artwork, center: center * size, angle: track.angle + track.turn * eased,
+      track: index, layer: track.layer, artwork: track.artwork, center: center * size,
+      angle: track.angle + track.turn * eased,
       scale: track.fromScale, opacity: track.fromOpacity + (track.toOpacity - track.fromOpacity) * eased,
-      blendMode: eased < 0.5 ? track.fromBlend : track.toBlend,
+      blend: eased < 0.5 ? track.fromBlend : track.toBlend,
     )
     if track.isDrop, let next = track.next {
       change(&instance, track, into: next, at: eased, tuck: tuck)
@@ -203,10 +220,12 @@ extension PatternTravel {
       let speed = ahead[instance.track].map { ($0 - instance.center) / frame.size / step * speed } ?? .zero
       return TravelScene.Body(
         layer: tracks[instance.track].layer, artwork: artwork, center: instance.center, angle: instance.angle,
-        scale: instance.scale, opacity: instance.opacity, blendMode: instance.blendMode, momentum: speed,
+        scale: instance.scale, opacity: instance.opacity, blendMode: instance.blend.shape,
+        layerBlend: instance.blend.layer,
+        momentum: speed,
       )
     }
-    return TravelScene(size: frame.size, wraps: wraps, bodies: bodies, layerCount: (tracks.map(\.layer).max() ?? 0) + 1)
+    return TravelScene(size: frame.size, wraps: wraps, bodies: bodies, layerOpacities: frame.layerOpacities)
   }
 
   /// A moment of a change as a drawing of its own.
@@ -236,9 +255,10 @@ extension PatternTravel {
     parts.removeAll { abs(TravelOutlines.area($0.rings[0])) < 1e-4 }
     guard !parts.isEmpty else { return artwork }
 
+    let filling: TravelArtwork? = if case let .artwork(next) = ink, front > 0 { next } else { nil }
     // Half filled with new ink, it still is the same shape.
     return TravelArtwork(
-      radius: 1, parts: parts, original: gathered == 0 ? artwork : nil, isPassing: gathered > 0,
+      radius: 1, parts: parts, original: gathered == 0 ? artwork : nil, filling: filling, isPassing: gathered > 0,
     )
   }
 
@@ -260,29 +280,51 @@ extension PatternTravel {
     let low = Point((-size.width / 2 - pan.width) / zoom, (-size.height / 2 - pan.height) / zoom)
     let high = Point((size.width / 2 - pan.width) / zoom, (size.height / 2 - pan.height) / zoom)
 
-    for instance in frame.instances {
-      let reach = max(abs(instance.scale.x), abs(instance.scale.y)) * 1.3
-      func repeats(_ center: Double, _ length: Double, _ low: Double, _ high: Double) -> ClosedRange<Int>? {
-        guard wraps else { return 0...0 }
-
-        let first = Int(((low - reach - center) / length).rounded(.up))
-        let last = Int(((high + reach - center) / length).rounded(.down))
-        return first <= last ? first...last : nil
+    for layer in frame.layers() {
+      guard layer.isSeparate else {
+        for instance in layer.instances { draw(instance, of: frame, in: context, from: low, to: high) }
+        continue
       }
-      guard let columns = repeats(instance.center.x, frame.size.x, low.x, high.x),
-            let rows = repeats(instance.center.y, frame.size.y, low.y, high.y) else { continue }
 
-      for row in rows {
-        for column in columns {
-          let center = instance.center + Point(Double(column), Double(row)) * frame.size
-          var copy = context
-          copy.translateBy(x: center.x, y: center.y)
-          copy.rotate(by: .radians(instance.angle))
-          copy.scaleBy(x: instance.scale.x, y: instance.scale.y)
-          copy.opacity = instance.opacity
-          copy.blendMode = instance.blendMode.graphicsBlendMode
-          draw(instance, in: copy)
-        }
+      // The finished layer fades and blends, so overlapping shapes don't show through each other.
+      var context = context
+      context.opacity = layer.opacity
+      context.blendMode = layer.blendMode.graphicsBlendMode
+      context.drawLayer { context in
+        for instance in layer.instances { draw(instance, of: frame, in: context, from: low, to: high) }
+      }
+    }
+  }
+
+  /// Draws every repeat of a shape that shows between two corners.
+  private func draw(
+    _ instance: Instance,
+    of frame: Frame,
+    in context: GraphicsContext,
+    from low: Point,
+    to high: Point,
+  ) {
+    let reach = max(abs(instance.scale.x), abs(instance.scale.y)) * 1.3
+    func repeats(_ center: Double, _ length: Double, _ low: Double, _ high: Double) -> ClosedRange<Int>? {
+      guard wraps else { return 0...0 }
+
+      let first = Int(((low - reach - center) / length).rounded(.up))
+      let last = Int(((high + reach - center) / length).rounded(.down))
+      return first <= last ? first...last : nil
+    }
+    guard let columns = repeats(instance.center.x, frame.size.x, low.x, high.x),
+          let rows = repeats(instance.center.y, frame.size.y, low.y, high.y) else { return }
+
+    for row in rows {
+      for column in columns {
+        let center = instance.center + Point(Double(column), Double(row)) * frame.size
+        var copy = context
+        copy.translateBy(x: center.x, y: center.y)
+        copy.rotate(by: .radians(instance.angle))
+        copy.scaleBy(x: instance.scale.x, y: instance.scale.y)
+        copy.opacity = instance.opacity
+        copy.blendMode = instance.blend.shape.graphicsBlendMode
+        draw(instance, in: copy)
       }
     }
   }
@@ -299,6 +341,25 @@ extension PatternTravel {
     case let .artwork(next): drawings.fill(next, gathered: 0, in: context)
     case let .plain(ink): drawings.fill(instance.artwork, gathered: instance.gathered, ink: ink, in: context)
     }
+  }
+}
+
+extension PatternTravel.Frame {
+  /// While a layer changes how it blends, every shape does so on its own time. Those that blend come last.
+  func layers() -> [PatternTravel.FrameLayer] {
+    var layers: [PatternTravel.FrameLayer] = []
+    var index = 0
+    while index < instances.count {
+      let layer = instances[index].layer
+      let end = instances[index...].firstIndex { $0.layer != layer } ?? instances.count
+      let modes = Dictionary(grouping: instances[index..<end], by: \.blend.layer)
+      let order = modes.keys.sorted { ($0 == .normal ? "" : $0.rawValue) < ($1 == .normal ? "" : $1.rawValue) }
+      layers += order.map { mode in
+        .init(instances: modes[mode] ?? [], opacity: layerOpacities[layer], blendMode: mode)
+      }
+      index = end
+    }
+    return layers
   }
 }
 

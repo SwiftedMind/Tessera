@@ -44,8 +44,7 @@ final class TravelArtwork: Sendable {
   private let signature: [SIMD4<Double>]
 
   /// `nil` when the drawing leaves no mark.
-  convenience init?(_ graphic: VectorGraphic) {
-    let parts = TravelOutlines.parts(of: graphic)
+  convenience init?(_ parts: [Part]) {
     let radius = parts.lazy.flatMap(\.rings).joined().map { ($0 * $0).sum().squareRoot() }.max() ?? 0
     guard radius > 0 else { return nil }
 
@@ -69,10 +68,11 @@ final class TravelArtwork: Sendable {
   /// - Parameters:
   ///   - original: The drawing this one shows in part, because its new ink had only spread halfway. It still counts as
   ///     the same shape.
+  ///   - filling: The same shape in that new ink.
   ///   - isPassing: Caught between two shapes. It never looks like anything else, so nobody has to compare it.
   init(
     radius: Double, parts: [Part], picture: TravelPicture? = nil, original: TravelArtwork? = nil,
-    isPassing: Bool = false,
+    filling: TravelArtwork? = nil, isPassing: Bool = false,
   ) {
     self.radius = radius
     self.picture = picture
@@ -84,9 +84,10 @@ final class TravelArtwork: Sendable {
     let areas = parts.map { abs($0.rings.reduce(0) { $0 + TravelOutlines.area($1) }) }
     ink = areas.indices.max { areas[$0] < areas[$1] }.map { TravelInk.lab(parts[$0].color) } ?? .zero
 
+    // Both inks show at once, and the new one may face a direction where the old one didn't.
     if let original {
-      turns = original.turns
-      mirrorTurn = original.mirrorTurn
+      turns = Self.commonDivisor(original.turns, filling?.turns ?? original.turns)
+      mirrorTurn = filling == nil || filling?.mirrorTurn == original.mirrorTurn ? original.mirrorTurn : nil
     } else if isPassing || picture != nil {
       turns = 1
       mirrorTurn = nil
@@ -238,12 +239,20 @@ final class TravelArtwork: Sendable {
   private static func symmetry(of parts: [Part]) -> (turns: Int, mirrorTurn: Double?) {
     let samples = parts.map { part in part.rings.flatMap { TravelOutlines.resample($0, count: 24) } }
     func matches(_ map: (Point) -> Point) -> Bool {
+      func hasSameInk(_ index: Int, _ other: Part) -> Bool {
+        guard parts[index].color == other.color else { return false }
+        guard let shade = parts[index].shade, let second = other.shade else {
+          return parts[index].shade == other.shade
+        }
+
+        return shade.looksLike(second, after: map)
+      }
       for (index, part) in samples.enumerated() {
         for sample in part {
           let moved = map(sample)
           // Any part of the same color may take over.
           let isFound = parts.contains { other in
-            other.color == parts[index].color && other.rings.contains { TravelOutlines.isNear($0, moved, 0.02) }
+            hasSameInk(index, other) && other.rings.contains { TravelOutlines.isNear($0, moved, 0.02) }
           }
           if !isFound { return false }
         }
@@ -262,6 +271,8 @@ final class TravelArtwork: Sendable {
     }
     return (turns, mirrorTurn)
   }
+
+  private static func commonDivisor(_ a: Int, _ b: Int) -> Int { b == 0 ? a : commonDivisor(b, a % b) }
 
   /// Splits artwork into outlines, each followed by its own holes.
   static func islands(_ rings: [[Point]]) -> [[[Point]]] {
@@ -313,6 +324,16 @@ struct TravelShade: Hashable {
     copy.startRadius *= scale
     copy.endRadius *= scale
     return copy
+  }
+
+  /// Whether this gradient turns into `other` when every point moves by `map`.
+  func looksLike(_ other: Self, after map: (SIMD2<Double>) -> SIMD2<Double>) -> Bool {
+    func isNear(_ point: SIMD2<Double>, _ target: SIMD2<Double>) -> Bool {
+      let way = map(point) - target
+      return (way * way).sum() < 0.02 * 0.02
+    }
+    return isRadial == other.isRadial && stops == other.stops && isNear(start, other.start) && isNear(end, other.end)
+      && abs(startRadius - other.startRadius) < 0.02 && abs(endRadius - other.endRadius) < 0.02
   }
 
   /// The same gradient with every stop part of the way to a single ink.

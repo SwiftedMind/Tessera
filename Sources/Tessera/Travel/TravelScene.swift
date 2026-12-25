@@ -21,7 +21,10 @@ public struct TravelScene: Sendable {
     /// Points per unit of the artwork. A negative width is a mirror image.
     var scale: Point
     var opacity: Double
+    /// How it blends with shapes of its own layer.
     var blendMode = TesseraBlendMode.normal
+    /// How its finished layer blends with the ones below.
+    var layerBlend = TesseraBlendMode.normal
     /// How far it would get in the time of a whole journey, at the speed it had when an earlier one was cut short.
     var momentum = Point.zero
   }
@@ -30,7 +33,8 @@ public struct TravelScene: Sendable {
   var wraps: Bool
   /// Back to front.
   var bodies: [Body]
-  var layerCount: Int
+  /// How strong each finished layer is, back to front.
+  var layerOpacities: [Double]
 
   /// How many shapes one repeat holds.
   public var shapeCount: Int { bodies.count }
@@ -120,7 +124,15 @@ public final class TravelReader {
       let key = graphic.hashValue
       if let memory = recall(key) { return memory }
 
-      return await remember(Self.outlines(of: graphic), for: key)
+      if let outlines = await Self.outlines(of: graphic) {
+        return remember(outlines.artwork, for: key)
+      }
+      let view = Canvas { context, size in
+        context.translateBy(x: size.width / 2, y: size.height / 2)
+        graphic.draw(in: &context)
+      }
+      .frame(width: graphic.size.width, height: graphic.size.height)
+      return await picture(of: AnyView(view), colorScheme: colorScheme, for: key)
     }
   }
 
@@ -136,9 +148,14 @@ public final class TravelReader {
     guard !Task.isCancelled else { return .unreadable }
 
     if let page = ArtworkRecorder.page(of: view, colorScheme: colorScheme),
-       let graphic = await Self.graphic(on: page, matching: proof) {
-      return await remember(Self.outlines(of: graphic), for: key)
+       let graphic = await Self.graphic(on: page, matching: proof),
+       let outlines = await Self.outlines(of: graphic) {
+      return remember(outlines.artwork, for: key)
     }
+    return await picture(of: view, colorScheme: colorScheme, for: key)
+  }
+
+  private func picture(of view: AnyView, colorScheme: ColorScheme, for key: Int) async -> Reading {
     guard let picture = ArtworkRecorder.picture(of: view, colorScheme: colorScheme, longestSide: 640) else {
       return .unreadable
     }
@@ -184,9 +201,18 @@ public final class TravelReader {
     ArtworkRecorder.graphic(on: page, matching: proof)
   }
 
+  private struct Outlines: Sendable {
+    /// `nil` when there is nothing to see.
+    var artwork: TravelArtwork?
+  }
+
+  /// `nil` when the pieces only look right as a whole.
   @concurrent
-  private nonisolated static func outlines(of graphic: VectorGraphic) async -> TravelArtwork? {
-    TravelArtwork(graphic)
+  private nonisolated static func outlines(
+    of graphic: VectorGraphic,
+  ) async -> Outlines? {
+    let (parts, isExact) = TravelOutlines.parts(of: graphic)
+    return isExact ? Outlines(artwork: TravelArtwork(parts)) : nil
   }
 
   @concurrent
@@ -199,7 +225,7 @@ extension TravelScene {
   init?(_ scene: VectorScene, wraps: Bool, artworks: [Int: TravelArtwork]) {
     size = Point(scene.size.width, scene.size.height)
     self.wraps = wraps
-    layerCount = scene.layers.count
+    layerOpacities = scene.layers.map(\.opacity)
     bodies = []
 
     // The layout lists every copy around the tile. Keep one of each.
@@ -227,8 +253,7 @@ extension TravelScene {
         bodies.append(Body(
           layer: index, artwork: artwork, center: center, angle: copy.rotation,
           scale: Point(Double(copy.scaleX), Double(copy.scaleY)) * artwork.radius,
-          opacity: copy.opacity * layer.opacity,
-          blendMode: layer.blendMode == .normal ? copy.blendMode : layer.blendMode,
+          opacity: copy.opacity, blendMode: copy.blendMode, layerBlend: layer.blendMode,
         ))
       }
     }
@@ -240,9 +265,11 @@ extension TravelScene: Equatable {
   /// The same drawings in the same places. Speed left over from an earlier journey doesn't count.
   public static func == (first: Self, second: Self) -> Bool {
     first.size == second.size && first.wraps == second.wraps && first.bodies.count == second.bodies.count
+      && first.layerOpacities == second.layerOpacities
       && zip(first.bodies, second.bodies).allSatisfy { a, b in
         a.center == b.center && a.angle == b.angle && a.scale == b.scale && a.opacity == b.opacity
-          && a.layer == b.layer && a.blendMode == b.blendMode && a.artwork.looksLike(b.artwork)
+          && a.layer == b.layer && a.blendMode == b.blendMode && a.layerBlend == b.layerBlend
+          && a.artwork.looksLike(b.artwork)
       }
   }
 }

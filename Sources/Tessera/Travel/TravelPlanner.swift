@@ -27,7 +27,7 @@ struct TravelPlanner {
     var angle: Double
     var scale: Point
     var opacity: Double
-    var blend: TesseraBlendMode
+    var blend: PatternTravel.Blend
     var rank: Double
     var momentum: Point
   }
@@ -47,7 +47,7 @@ struct TravelPlanner {
 
   init(from old: TravelScene, to new: TravelScene) {
     wraps = new.wraps
-    layerCount = max(old.layerCount, new.layerCount)
+    layerCount = max(old.layerOpacities.count, new.layerOpacities.count)
 
     // Repeats of different sizes meet in the smallest block that holds whole repeats of both.
     let across = wraps ? Self.common(old.size.x, new.size.x) : (1, 1)
@@ -112,7 +112,10 @@ struct TravelPlanner {
           if scene.wraps { position = TravelMatching.wrapped(position, true) }
           result.append(Body(
             layer: body.layer, artwork: body.artwork, kind: kinds[ObjectIdentifier(body.artwork), default: 0],
-            position: position, angle: angle, scale: Point(x, y), opacity: body.opacity, blend: body.blendMode,
+            position: position, angle: angle, scale: Point(x, y), opacity: body.opacity, blend: .init(
+              shape: body.blendMode,
+              layer: body.layerBlend,
+            ),
             rank: Double(body.layer) + Double(result.count) / total, momentum: body.momentum * scene.size / size,
           ))
         }

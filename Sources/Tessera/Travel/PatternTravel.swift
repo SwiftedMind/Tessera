@@ -48,6 +48,13 @@ public struct PatternTravel: Sendable {
 
   enum Role: Sendable { case travel, split, merge, bloom, fold }
 
+  struct Blend: Hashable, Sendable {
+    /// With other shapes of the same layer.
+    var shape = TesseraBlendMode.normal
+    /// How the finished layer blends with the ones below.
+    var layer = TesseraBlendMode.normal
+  }
+
   /// The way of one shape. Positions are unit coordinates measured from the center of the repeat.
   struct Track: Sendable {
     var role: Role
@@ -72,8 +79,8 @@ public struct PatternTravel: Sendable {
     var toOpacity: Double
     var fromRank: Double
     var toRank: Double
-    var fromBlend = TesseraBlendMode.normal
-    var toBlend = TesseraBlendMode.normal
+    var fromBlend = Blend()
+    var toBlend = Blend()
     var momentum = Point.zero
 
     var to: Point { from + way }
@@ -84,6 +91,8 @@ public struct PatternTravel: Sendable {
   let fromSize: Point
   let toSize: Point
   let tracks: [Track]
+  /// How strong each finished layer is at either end.
+  let layerOpacities: [(from: Double, to: Double)]
   let drawings = TravelDrawings()
 
   /// Prepares the way from one pattern to another.
@@ -97,6 +106,11 @@ public struct PatternTravel: Sendable {
       guard planner.stretch < 0.02 else { return nil }
     }
     tracks = planner.tracks()
+    // A layer only one pattern has comes and goes shape by shape.
+    let from = old.layerOpacities, to = new.layerOpacities
+    layerOpacities = (0..<max(from.count, to.count)).map { layer in
+      (from.indices.contains(layer) ? from[layer] : to[layer], to.indices.contains(layer) ? to[layer] : from[layer])
+    }
     wraps = new.wraps
     fromSize = planner.fromSize
     toSize = planner.toSize
