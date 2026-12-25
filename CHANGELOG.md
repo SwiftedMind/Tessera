@@ -1,4 +1,4 @@
-## [Unreleased]
+## [6.2.0]
 
 ### Added
 - **Live view.** `TesseraLiveView` plays a `PatternMotion`, or draws whatever snapshot you return for each moment. It pictures each distinct shape once and moves the pictures, so thousands of detailed shapes stay smooth, with up to 120 frames per second on iPhone. Paused, it draws exactly what `TesseraSnapshotView` draws.
