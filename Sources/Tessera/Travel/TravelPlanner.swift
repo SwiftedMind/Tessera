@@ -99,7 +99,6 @@ struct TravelPlanner {
     var result: [Body] = []
     let total = Double(max(1, scene.bodies.count * columns * rows))
     result.reserveCapacity(Int(total))
-    let bandCount = (scene.bodies.compactMap(\.band).max() ?? 0) + 1
     for body in scene.bodies {
       var angle = body.angle, x = body.scale.x, y = body.scale.y
       if y < 0 { y = -y; x = -x; angle += .pi }
@@ -114,9 +113,8 @@ struct TravelPlanner {
           result.append(Body(
             layer: body.layer, artwork: body.artwork, kind: kinds[ObjectIdentifier(body.artwork), default: 0],
             position: position, angle: angle, scale: Point(x, y), opacity: body.opacity, blend: body.blendMode,
-            rank: body.band.map {
-              // Rows of every repeat go on in the next one.
-              .init(base: Double(body.layer) + Double($0) / Double(bandCount), spread: 1 / Double(bandCount))
+            rank: body.rank.map {
+              .init(base: $0.base, rows: $0.rows, repeats: Point(Double(columns), Double(rows)))
             } ?? .init(base: Double(body.layer) + Double(result.count) / total),
             momentum: body.momentum * scene.size / size,
           ))

@@ -23,8 +23,8 @@ public struct TravelScene: Sendable {
     var opacity: Double
     /// How it blends with other shapes of its layer.
     var blendMode = TesseraBlendMode.normal
-    /// Shapes of a grid with the same number lie on each other in reading order, even across the edge of the tile.
-    var band: Int?
+    /// Set when more than the order of the shapes decides which one is on top.
+    var rank: PatternTravel.Rank?
     /// How far it would get in the time of a whole journey, at the speed it had when an earlier one was cut short.
     var momentum = Point.zero
   }
@@ -239,6 +239,7 @@ extension TravelScene {
     }
     for (index, layer) in scene.layers.enumerated() {
       var seen: Set<Occurrence> = []
+      let bandCount = Double((layer.copies.compactMap(\.band).max() ?? 0) + 1)
       for copy in layer.copies {
         guard let artwork = artworks[copy.motif] else { continue }
 
@@ -256,7 +257,11 @@ extension TravelScene {
         bodies.append(Body(
           layer: index, artwork: artwork, center: center, angle: copy.rotation,
           scale: Point(Double(copy.scaleX), Double(copy.scaleY)) * artwork.radius,
-          opacity: copy.opacity, blendMode: copy.blendMode, band: copy.band,
+          opacity: copy.opacity, blendMode: copy.blendMode,
+          rank: copy.band.map {
+            // Rows go on across the edge of the tile.
+            .init(base: Double(index) + Double($0) / bandCount, rows: [.init(spread: 1 / bandCount)])
+          },
         ))
       }
     }
@@ -271,7 +276,7 @@ extension TravelScene: Equatable {
       && first.layerOpacities == second.layerOpacities
       && zip(first.bodies, second.bodies).allSatisfy { a, b in
         a.center == b.center && a.angle == b.angle && a.scale == b.scale && a.opacity == b.opacity
-          && a.layer == b.layer && a.blendMode == b.blendMode && a.band == b.band
+          && a.layer == b.layer && a.blendMode == b.blendMode
           && a.artwork.looksLike(b.artwork)
       }
   }

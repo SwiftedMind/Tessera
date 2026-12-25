@@ -216,9 +216,14 @@ extension PatternTravel {
       )
       known[look] = artwork
       let speed = ahead[instance.track].map { ($0 - instance.center) / frame.size / step * speed } ?? .zero
+      let track = tracks[instance.track], place = instance.center / frame.size
+      let old = track.fromRank.part(1 - instance.depth, movedFrom: track.from, to: place)
+      let new = track.toRank.part(instance.depth, movedFrom: track.to, to: place)
       return TravelScene.Body(
         layer: tracks[instance.track].layer, artwork: artwork, center: instance.center, angle: instance.angle,
-        scale: instance.scale, opacity: instance.opacity, blendMode: instance.blendMode, momentum: speed,
+        scale: instance.scale, opacity: instance.opacity, blendMode: instance.blendMode,
+        // Whatever lies on top now stays there when the next journey starts.
+        rank: .init(base: old.base + new.base, rows: old.rows + new.rows), momentum: speed,
       )
     }
     return TravelScene(size: frame.size, wraps: wraps, bodies: bodies, layerOpacities: frame.layerOpacities)
@@ -315,7 +320,7 @@ extension PatternTravel {
             let rows = repeats(instance.center.y, frame.size.y, low.y, high.y) else { continue }
 
       let track = tracks[instance.track]
-      isSpread = isSpread || track.fromRank.spread > 0 || track.toRank.spread > 0
+      isSpread = isSpread || !track.fromRank.rows.isEmpty || !track.toRank.rows.isEmpty
       for row in rows {
         for column in columns {
           let step = Point(Double(column), Double(row))

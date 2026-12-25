@@ -268,6 +268,20 @@ struct PatternTravelTests {
     let travel = try await travel(old, new)
     try #expect(difference(travel, at: 0, from: old) < 0.005)
     try #expect(difference(travel, at: 1, from: new) < 0.005)
+
+    // Cut short once and again, nothing changes places.
+    func image(_ travel: PatternTravel, _ progress: Double) throws -> [UInt8] {
+      try pixels(Canvas { context, size in travel.draw(in: context, size: size, at: progress) }, size: old.size)
+    }
+    let target = try #require(await reader.scene(of: old))
+    var current = travel
+    for progress in [0.3, 0.4, 0.6] {
+      let next = try #require(PatternTravel(from: current.interrupted(at: progress), to: target))
+      let before = try image(current, progress), after = try image(next, 0)
+      let different = zip(before, after).count { abs(Int($0) - Int($1)) > 60 }
+      #expect(Double(different) / Double(before.count) < 0.005)
+      current = next
+    }
   }
 
   @Test

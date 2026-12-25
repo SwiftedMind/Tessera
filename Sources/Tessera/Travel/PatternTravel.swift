@@ -50,16 +50,32 @@ public struct PatternTravel: Sendable {
 
   /// What decides which shape lies on top. Higher ones do.
   struct Rank: Sendable {
+    /// Repeats of a grid lie on each other from top left to bottom right.
+    struct Row: Sendable {
+      var spread: Double
+      /// From where the shape is to where it counts, measured in repeats. Not zero once a journey was cut short.
+      var offset = Point.zero
+    }
+
     var base: Double
-    /// Below the next base. Repeats of a grid differ within it, from top left to bottom right.
-    var spread = 0.0
+    var rows: [Row] = []
+    /// How many repeats a block holds.
+    var repeats = Point(1, 1)
 
     /// - Parameter position: Where the repeat is, measured in blocks.
     func value(at position: Point) -> Double {
-      guard spread > 0 else { return base }
+      rows.reduce(base) { value, row in
+        let point = position * repeats + row.offset
+        let place = point.y * 64 + point.x
+        return value + row.spread * (0.5 + 0.49 * place / (1 + abs(place)))
+      }
+    }
 
-      let place = position.y * 64 + position.x
-      return base + spread * (0.5 + 0.49 * place / (1 + abs(place)))
+    /// The part of this rank that is left at `share`, for a shape that moved on from `old` to `new`.
+    func part(_ share: Double, movedFrom old: Point, to new: Point) -> Rank {
+      Rank(base: base * share, rows: share == 0 ? [] : rows.map {
+        Row(spread: $0.spread * share, offset: old * repeats + $0.offset - new)
+      })
     }
   }
 
