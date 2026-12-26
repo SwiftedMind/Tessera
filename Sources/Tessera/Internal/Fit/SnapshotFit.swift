@@ -373,25 +373,38 @@ private enum FitShapes {
   @MainActor
   private static func artwork(
     of drawings: [SnapshotLayerDrawing], except known: Set<SnapshotRenderSymbolKey>,
-  ) -> [SnapshotRenderSymbolKey: Artwork] {
-    func picture(_ view: some View) -> Artwork? {
-      ArtworkRecorder.picture(of: view, longestSide: FitShape.resolution * 1.3).map { .picture($0.image, $0.size) }
+  ) async -> [SnapshotRenderSymbolKey: Artwork] {
+    let clock = ContinuousClock()
+    var lastBreak = clock.now
+
+    func picture(_ view: some View) async -> Artwork? {
+      if clock.now - lastBreak > .milliseconds(3) {
+        try? await Task.sleep(for: .milliseconds(2))
+        lastBreak = clock.now
+      }
+      guard !Task.isCancelled else { return nil }
+
+      return ArtworkRecorder.picture(of: view, longestSide: FitShape.resolution * 1.3)
+        .map { .picture($0.image, $0.size) }
     }
     var artwork: [SnapshotRenderSymbolKey: Artwork] = [:]
     for drawing in drawings {
       for symbol in drawing.symbols where !drawing.isField(symbol.id) && !known.contains(.generated(symbol.id)) {
+        if Task.isCancelled { return [:] }
         if let graphic = symbol.resolvedVectorGraphic() {
           artwork[.generated(symbol.id)] = .graphic(graphic)
         } else if symbol.isInstanceAware {
           for variant in drawing.variants where variant.symbol.id == symbol.id && !known.contains(variant.id) {
-            artwork[variant.id] = picture(symbol.makeView(context: variant.context))
+            if Task.isCancelled { return [:] }
+            artwork[variant.id] = await picture(symbol.makeView(context: variant.context))
           }
         } else {
-          artwork[.generated(symbol.id)] = picture(symbol.makeView())
+          artwork[.generated(symbol.id)] = await picture(symbol.makeView())
         }
       }
       for pin in drawing.pinnedSymbols where !known.contains(.pinned(pin.id)) {
-        artwork[.pinned(pin.id)] = picture(pin.makeView())
+        if Task.isCancelled { return [:] }
+        artwork[.pinned(pin.id)] = await picture(pin.makeView())
       }
     }
     return artwork

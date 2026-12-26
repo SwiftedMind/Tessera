@@ -1,3 +1,8 @@
+## [6.2.1]
+
+### Changed
+- Fit measures shapes several times faster, with the same tiles as before. Preparing a pattern with cut paper or stained glass takes less processor time and leaves more of it for the screen.
+
 ## [6.2.0]
 
 ### Added
