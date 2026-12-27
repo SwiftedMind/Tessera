@@ -1,3 +1,11 @@
+## [Unreleased]
+
+### Added
+- Keep lettering legible in reflected patterns with `Symbol.allowsMirroring(false)`. Each drawing keeps its own setting when you swap shapes in a finished pattern.
+
+### Fixed
+- Fractional tile sizes keep hard edges in SVG, PDF and ink plates. A rounding error could expose extra ink and force a bitmap export.
+
 ## [6.2.1]
 
 ### Changed

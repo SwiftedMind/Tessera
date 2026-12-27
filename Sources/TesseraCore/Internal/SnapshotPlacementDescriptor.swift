@@ -13,8 +13,13 @@ package struct SnapshotPlacementDescriptor: Hashable {
   package var position: CGPoint
   package var rotationRadians: Double
   package var scale: CGFloat
-  package var scaleX: CGFloat
-  package var scaleY: CGFloat
+  // Keep the site's signs. Replacing a label with ordinary artwork at
+  // this site must restore the reflection without placing the pattern again.
+  private let siteScaleX: CGFloat
+  private let siteScaleY: CGFloat
+  package var allowsMirroring: Bool
+  package var scaleX: CGFloat { allowsMirroring ? siteScaleX : abs(siteScaleX) }
+  package var scaleY: CGFloat { allowsMirroring ? siteScaleY : abs(siteScaleY) }
   package var opacity: Double
   package var clipRect: CGRect?
   package var symmetryCopy: SymmetryCopy?
@@ -74,6 +79,7 @@ package struct SnapshotPlacementDescriptor: Hashable {
     scale: CGFloat,
     scaleX: CGFloat = 1,
     scaleY: CGFloat = 1,
+    allowsMirroring: Bool = true,
     opacity: Double = 1,
     clipRect: CGRect? = nil,
     symmetryCopy: SymmetryCopy? = nil,
@@ -97,8 +103,9 @@ package struct SnapshotPlacementDescriptor: Hashable {
     self.position = position
     self.rotationRadians = rotationRadians
     self.scale = scale
-    self.scaleX = scaleX
-    self.scaleY = scaleY
+    siteScaleX = scaleX
+    siteScaleY = scaleY
+    self.allowsMirroring = allowsMirroring
     self.opacity = opacity
     self.clipRect = clipRect
     self.symmetryCopy = symmetryCopy

@@ -173,6 +173,8 @@ public struct TesseraSymbol: Identifiable, @unchecked Sendable {
   public var artwork: TesseraArtwork = .motif
   /// Optional directional convex-hull footprint for tight SDF Make Room clearance.
   public var footprint: MotifFootprint?
+  /// Whether this leaf's artwork follows the layout's axis flips.
+  public var allowsMirroring = true
   /// Optional local anchors / negative-space openings exposed to attached companion layers.
   public var anchors: [SymbolAnchor] = []
 
@@ -216,6 +218,15 @@ public struct TesseraSymbol: Identifiable, @unchecked Sendable {
   public func withAnchors(_ anchors: [SymbolAnchor]) -> Self {
     var copy = self
     copy.anchors = anchors
+    return copy
+  }
+
+  /// Preserve the reading direction of words, numbers, or logos in a mirrored
+  /// layout. The site, scale and rotation still follow the pattern. Apply this
+  /// to a drawable leaf and give it a reflection-symmetric collision envelope.
+  public func allowsMirroring(_ enabled: Bool) -> Self {
+    var copy = self
+    copy.allowsMirroring = enabled
     return copy
   }
 

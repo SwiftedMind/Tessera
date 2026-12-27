@@ -407,6 +407,10 @@ Important: a single grid pass still places one symbol per resolved placement cel
 If you need two complete lattices overlaid (both fully populated), render two Tessera layers (one per symbol family)
 and phase-shift one of the layers.
 
+### Lettering in reflected patterns
+
+Use `.allowsMirroring(false)` on a symbol containing words or numbers. The layout reflects positions and keeps the same sizes and rotations. The lettering reads in its original direction on both sides of the axis. Give this artwork a centered, symmetric collider such as a rectangle or circle. For a choice, put the modifier on each child that needs it. A drawing substituted at the same spot follows its own mirroring setting.
+
 ### Choice symbols
 
 Choice symbols let one top-level `Symbol` resolve one child symbol per accepted placement.

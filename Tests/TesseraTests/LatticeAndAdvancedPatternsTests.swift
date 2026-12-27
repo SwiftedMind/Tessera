@@ -98,6 +98,39 @@ struct LatticeAndAdvancedPatternsTests {
     }
   }
 
+  @Test func `reflected sites respect the reading direction of the current leaf`() async throws {
+    let box = CollisionShape.rectangle(center: .zero, size: CGSize(width: 20, height: 20))
+    let label = Symbol(collider: .shape(box)) { Text("UP") }.allowsMirroring(false)
+    let mark = Symbol(collider: .shape(box)) { Image(systemName: "arrow.right") }
+    let lattice = PlacementModel.Lattice(
+      geometry: .square,
+      sizing: .count(columns: 3, rows: 4),
+      flip: .alternateColumns,
+      symbolOrder: .rowMajor,
+      seed: 11,
+    )
+    func render(_ glyph: Symbol) async throws -> TesseraSnapshot {
+      try await TesseraRenderer(Pattern(symbols: [glyph, mark], placement: .lattice(lattice))).makeSnapshot(
+        mode: .canvas(size: CGSize(width: 180, height: 240), edgeBehavior: .finite),
+      )
+    }
+
+    let mirrored = try await render(label.allowsMirroring(true))
+    let snapshot = try await render(label)
+    let sites = mirrored.renderModel.basePlacements
+    let final = snapshot.renderModel.basePlacements
+    #expect(mirrored.fingerprint != snapshot.fingerprint)
+    #expect(sites.map(\.position) == final.map(\.position))
+    #expect(sites.map(\.rotationRadians) == final.map(\.rotationRadians))
+    let word = try #require(sites.firstIndex { $0.renderSymbolId == label.id && $0.scaleX < 0 })
+    let arrow = try #require(sites.firstIndex { $0.renderSymbolId == mark.id && $0.scaleX < 0 })
+    #expect(final[word].scaleX == -sites[word].scaleX)
+    #expect(final[arrow].scaleX == sites[arrow].scaleX)
+    let changed = snapshot.arrangingBasePlacements(replacing: [word: mark.id, arrow: label.id], duplicating: [])
+    #expect(changed.renderModel.basePlacements[word].scaleX == sites[word].scaleX)
+    #expect(changed.renderModel.basePlacements[arrow].scaleX == -sites[arrow].scaleX)
+  }
+
   @Test func `discrete quarter turns and alternate column flips work deterministically`() {
     let size = CGSize(width: 200, height: 200)
     let symbol = makeDescriptor(seed: 20)

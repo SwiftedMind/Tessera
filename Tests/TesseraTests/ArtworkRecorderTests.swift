@@ -26,6 +26,21 @@ struct ArtworkRecorderTests {
     #expect(ArtworkRecorder.record(framed(Image(systemName: "leaf.fill").resizable().scaledToFit())) != nil)
   }
 
+  @Test(arguments: [57.65, 102.4, 128.0, 170.5])
+  func `Fractional tiles keep hard edges when recorded`(side: Double) throws {
+    let tile = Canvas { context, size in
+      let frame = CGRect(origin: .zero, size: size)
+      context.clip(to: Path(frame), style: FillStyle(antialiased: false))
+      context.clip(to: Path(frame.insetBy(dx: -1, dy: -1)))
+      let base = CGRect(x: -2, y: size.height * 0.65, width: size.width + 4, height: size.height * 0.35 + 2)
+      context.fill(Path(base), with: .color(.indigo))
+      let row = CGRect(x: 0, y: size.height * 0.65, width: size.width, height: size.height * 0.1)
+      context.fill(Path(row), with: .color(.yellow))
+    }.frame(width: side, height: side)
+    let graphic = try #require(ArtworkRecorder.record(tile))
+    #expect(graphic.size == CGSize(width: side, height: side))
+  }
+
   /// PDF drops a gradient's transparency and turns shadows into bitmaps. Neither may pass as vectors.
   @Test
   func `Refuses artwork that PDF can't describe`() {

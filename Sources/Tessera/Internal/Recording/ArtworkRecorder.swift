@@ -23,6 +23,9 @@ enum ArtworkRecorder {
 
   /// SwiftUI's drawing of a view, before anything has been read from it.
   struct Page: Sendable {
+    // Quartz snaps hard clip rectangles outwards to whole PDF points.
+    // Keep that rounding below a screen pixel, including at a fractional tile origin.
+    nonisolated static let pointsPerUnit: CGFloat = 8
     var data: Data
     var size: CGSize
   }
@@ -84,12 +87,14 @@ enum ArtworkRecorder {
     var size = CGSize.zero
     renderer.render(rasterizationScale: 1) { drawnSize, draw in
       size = drawnSize
-      var page = CGRect(origin: .zero, size: drawnSize)
+      let scale = Page.pointsPerUnit
+      var page = CGRect(x: 0, y: 0, width: drawnSize.width * scale, height: drawnSize.height * scale)
       guard drawnSize.width > 0, drawnSize.height > 0,
             let consumer = CGDataConsumer(data: data),
             let context = CGContext(consumer: consumer, mediaBox: &page, nil) else { return }
 
       context.beginPDFPage(nil)
+      context.scaleBy(x: scale, y: scale)
       draw(context)
       context.endPDFPage()
       context.closePDF()
@@ -101,7 +106,7 @@ enum ArtworkRecorder {
     guard let provider = CGDataProvider(data: page.data as CFData),
           let drawing = CGPDFDocument(provider)?.page(at: 1) else { return nil }
 
-    let reader = PDFArtworkReader(size: page.size)
+    let reader = PDFArtworkReader(size: page.size, pointsPerUnit: Page.pointsPerUnit)
     return reader.read(drawing).map { (VectorGraphic(size: page.size, elements: $0), reader.hasText) }
   }
 
@@ -154,7 +159,9 @@ enum ArtworkRecorder {
     let width = original.width, height = original.height
     let drawn = pixels(width: width, height: height) { context in
       context.scaleBy(x: scale, y: scale)
-      context.translateBy(x: padded.width / 2, y: padded.height / 2)
+      // ImageRenderer lays out from the top left. The bitmap includes the
+      // fractional remainder of the last pixel below the requested frame.
+      context.translateBy(x: padded.width / 2, y: CGFloat(height) / scale - padded.height / 2)
       context.scaleBy(x: 1, y: -1)
       graphic.draw(in: context)
     }

@@ -635,7 +635,7 @@ extension MosaicPlacementPlanner {
       let clampedMorph = rawMorph.isFinite ? max(0, min(1, rawMorph)) : 0.5
       let rawColor = colorEvaluator?.value(at: descriptor.position) ?? 0.5
       let clampedColor = rawColor.isFinite ? max(0, min(1, rawColor)) : 0.5
-      let symbolBlend = leavesByID[descriptor.renderSymbolId]?.blendMode ?? .normal
+      let leaf = leavesByID[descriptor.renderSymbolId]
 
       return SnapshotPlacementDescriptor(
         symbolId: descriptor.symbolId,
@@ -647,6 +647,7 @@ extension MosaicPlacementPlanner {
         scale: descriptor.scale,
         scaleX: descriptor.scaleX,
         scaleY: descriptor.scaleY,
+        allowsMirroring: leaf?.allowsMirroring ?? true,
         opacity: descriptor.opacity,
         clipRect: descriptor.clipRect,
         symmetryCopy: descriptor.symmetryCopy,
@@ -657,7 +658,7 @@ extension MosaicPlacementPlanner {
         hasMorphField: hasMorphField,
         colorProgress: clampedColor,
         hasColorField: hasColorField,
-        blendMode: symbolBlend,
+        blendMode: leaf?.blendMode ?? .normal,
       )
     }
 
@@ -1440,6 +1441,7 @@ enum TesseraFingerprintBuilder {
     }
     hasher.combine(symbol.isInstanceAware)
     hasher.combine(symbol.variantCount)
+    hasher.combine(symbol.allowsMirroring)
   }
 
   private static func combine(choiceStrategy: TesseraSymbolChoiceStrategy, into hasher: inout DeterministicHasher) {

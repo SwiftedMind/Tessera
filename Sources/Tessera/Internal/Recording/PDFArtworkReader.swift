@@ -54,9 +54,10 @@ final class PDFArtworkReader {
   /// PDF points up from the bottom left. Graphics point down from the center.
   private let centering: CGAffineTransform
 
-  init(size: CGSize) {
+  init(size: CGSize, pointsPerUnit: CGFloat) {
     page = CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height)
-    centering = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: -size.width / 2, ty: size.height / 2)
+    centering = CGAffineTransform(a: 1 / pointsPerUnit, b: 0, c: 0, d: -1 / pointsPerUnit,
+                                  tx: -size.width / 2, ty: size.height / 2)
   }
 
   func read(_ page: CGPDFPage) -> [VectorGraphic.Element]? {

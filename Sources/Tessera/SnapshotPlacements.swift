@@ -200,6 +200,7 @@ public extension TesseraSnapshot {
 
       placements[i].scale *= previous / radius
       placements[i].renderSymbolId = id
+      placements[i].allowsMirroring = new.allowsMirroring
     }
     var ids: [Int: UUID] = [:]
     for item in duplicating where generated.placements.indices.contains(item.source) {
