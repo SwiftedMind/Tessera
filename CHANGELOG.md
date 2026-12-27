@@ -1,4 +1,4 @@
-## [Unreleased]
+## [6.3.0]
 
 ### Added
 - Keep lettering legible in reflected patterns with `Symbol.allowsMirroring(false)`. Each drawing keeps its own setting when you swap shapes in a finished pattern.
