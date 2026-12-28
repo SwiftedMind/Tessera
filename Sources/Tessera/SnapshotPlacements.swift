@@ -36,14 +36,35 @@ public extension TesseraSnapshot {
     }
   }
 
-  /// Builds each distinct symbol view this snapshot draws, including the variants of symbols that change from place to
-  /// place. A client can use them to prepare costly artwork before the first frame.
+  /// Builds the symbol views for each layer, including resolved variants, pins and mosaic clipping masks.
+  /// A client can use them to prepare costly artwork before the first frame.
   @MainActor
   var symbolViews: [@MainActor () -> AnyView] {
-    ([renderModel.baseDrawing] + renderModel.additionalLayers.map(\.drawing)).flatMap { drawing in
-      drawing.symbols.filter { !$0.isInstanceAware }.map { symbol in { AnyView(symbol.makeView()) } }
-        + drawing.variants.map { variant in { AnyView(variant.symbol.makeView(context: variant.context)) } }
+    var views: [@MainActor () -> AnyView] = []
+    func append(_ drawing: SnapshotLayerDrawing) {
+      // Fit and live pictures can use more variants than the canvas shows in its first frame.
+      for symbol in drawing.symbols where !symbol.isInstanceAware {
+        views.append { AnyView(symbol.makeView()) }
+      }
+      for variant in drawing.variants {
+        views.append { AnyView(variant.symbol.makeView(context: variant.context)) }
+      }
+      for pin in drawing.pinnedSymbols {
+        views.append { AnyView(pin.makeView()) }
+      }
     }
+
+    append(renderModel.baseDrawing)
+    for layer in renderModel.additionalLayers { append(layer.drawing) }
+    for mosaic in renderModel.mosaics {
+      append(mosaic.drawing)
+      if mosaic.rendering.clipsToMask {
+        let mask = mosaic.maskDefinition.symbol
+        views.append { AnyView(mask.makeView()) }
+      }
+    }
+    if let pins = renderModel.pinOverlay { append(pins) }
+    return views
   }
 
   var baseOffset: CGSize { renderModel.baseOffset }
@@ -167,6 +188,18 @@ public extension TesseraSnapshot {
       copy.updateFit()
     }
     return copy
+  }
+
+  /// Reset the base to its generated placements and replay a whole edit, growing
+  /// Fit once around the result. Return the supplied snapshot with placement
+  /// changes applied. Intermediate layouts have no Fit tiles.
+  func replayingBasePlacements(_ edit: (Self) -> Self) -> Self {
+    var base = self
+    base.renderModel.fit = nil
+    var adjusted = edit(base.generatedBase)
+    adjusted.renderModel.fit = renderModel.fit
+    adjusted.updateFit()
+    return adjusted
   }
 
   /// Discard transforms, substitutions and copies before replaying a document.

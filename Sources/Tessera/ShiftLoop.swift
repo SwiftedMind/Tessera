@@ -126,6 +126,16 @@ public struct TesseraShiftLoop: Sendable {
     regionRendering: RegionRendering = .clipped, pinnedSymbols: [PinnedSymbol] = [], scrubbing target: Target? = nil,
     varyingRepeats area: CGSize? = nil,
   ) async throws {
+    try await self.init(pattern: pattern, mode: mode, seed: seed, region: region, regionRendering: regionRendering,
+                        pinnedSymbols: pinnedSymbols, scrubbing: target, varyingRepeats: area, fitMeasurements: nil)
+  }
+
+  /// Prepare a preview with the canvas’s Fit measurements. Omit them for export.
+  public init?(
+    pattern: Pattern, mode: Mode, seed: Seed = .automatic, region: Region = .rectangle,
+    regionRendering: RegionRendering = .clipped, pinnedSymbols: [PinnedSymbol] = [], scrubbing target: Target? = nil,
+    varyingRepeats area: CGSize? = nil, fitMeasurements: TesseraRenderer.FitMeasurements.Use?,
+  ) async throws {
     let layers = [(Target.base, pattern.placement)] + pattern.additionalLayers
       .map { (Target.layer($0.id), $0.placement) }
     let stars = layers.filter { target == nil || target == $0.0 }.compactMap(\.1.star)
@@ -141,6 +151,7 @@ public struct TesseraShiftLoop: Sendable {
       let renderer = TesseraRenderer(pattern)
       let snapshot = try await renderer.makeSnapshot(
         mode: mode, seed: seed, region: region, regionRendering: regionRendering, pinnedSymbols: pinnedSymbols,
+        fitMeasurements: fitMeasurements,
       )
       guard let area else { return snapshot }
 
@@ -165,27 +176,39 @@ public struct TesseraShiftLoop: Sendable {
       if !isBaseShifting { plain.symbols = [] }
     }
     let base = plain
-    let frames = try await withThrowingTaskGroup(of: (Int, TesseraSnapshot).self) { group in
-      for step in 0..<steps {
-        group.addTask {
-          let amount = Double(step) / Double(steps)
-          let shifted = target.map { base.shifting($0, to: amount) } ?? base.shifted(by: amount)
-          return try await (step, arrange(shifted))
+    // A snapshot also owns the draw list and resolved artwork. Keep only the
+    // placements that will actually move across the lifetime of the loop.
+    let tracks: [Target] = (isBaseShifting ? [.base] : []) + still.renderModel.additionalLayers.compactMap { layer in
+      layer.isAttachedToShapes || shifting.contains(layer.id) ? .layer(layer.id) : nil
+    }
+    // Varying repeats can change the tile itself, so only a fixed region can share the first frame's masks.
+    let fixed = area == nil ? MosaicPlacementPlanner.FixedRegion(still, pattern: base, pins: pinnedSymbols) : nil
+    let frames = try await Self.buildSteps(steps) { step in
+      let amount = Double(step) / Double(steps)
+      let shifted = target.map { base.shifting($0, to: amount) } ?? base.shifted(by: amount)
+      let layout: MosaicPlacementPlanner.Layout
+      if let fixed {
+        layout = try await fixed.layout(for: shifted)
+      } else {
+        let model = try await arrange(shifted).renderModel
+        layout = (model.basePlacements, model.additionalLayers)
+      }
+      return tracks.map { track in
+        switch track {
+        case .base: layout.base
+        case let .layer(id): layout.layers.first { $0.id == id }?.placements ?? []
         }
       }
-      return try await group.reduce(into: [:]) { $0[$1.0] = $1.1 }
     }
-    let models = (0..<steps).compactMap { frames[$0]?.renderModel }
-    let size = still.size, wraps = still.wrapsPlacements
     let visit = target == nil ? Int(Self.reach * 3.5) : 0
-    if isBaseShifting {
-      baseRoutes = Self.routes(through: models.map(\.basePlacements), size: size, wraps: wraps, shortestVisit: visit)
-    }
-    for layer in still.renderModel.additionalLayers where layer.isAttachedToShapes || shifting.contains(layer.id) {
-      layerRoutes[layer.id] = Self.routes(
-        through: models.map { $0.additionalLayers.first { $0.id == layer.id }?.placements ?? [] },
-        size: size, wraps: wraps, shortestVisit: visit,
+    for (index, track) in tracks.enumerated() {
+      let routes = try await Self.routes(
+        through: frames.map { $0[index] }, size: still.size, wraps: still.wrapsPlacements, shortestVisit: visit,
       )
+      switch track {
+      case .base: baseRoutes = routes
+      case let .layer(id): layerRoutes[id] = routes
+      }
     }
   }
 
@@ -216,6 +239,7 @@ public struct TesseraShiftLoop: Sendable {
   ) -> SnapshotLayerDrawing {
     let steps = Double(steps)
     var spots: [(placement: SnapshotPlacementDescriptor, room: Double)] = []
+    spots.reserveCapacity(routes.count)
     for route in routes {
       // A route can be longer than the loop. Then several shapes are on it, one loop apart.
       let length = Double(route.stops.count)
@@ -223,9 +247,14 @@ public struct TesseraShiftLoop: Sendable {
       if route.repeats {
         for lap in 0..<max(1, route.stops.count / self.steps) {
           let time = now + Double(lap) * steps
-          guard let position = spot(on: route, at: time, reach: reach)?.placement.position else { continue }
+          guard let initial = spot(on: route, at: time, reach: reach) else { continue }
 
-          if let spot = spot(on: route, at: time + lead(at: position), reach: reach) { spots.append(spot) }
+          let offset = lead(at: initial.placement.position)
+          if offset == 0 {
+            spots.append(initial)
+          } else if let adjusted = spot(on: route, at: time + offset, reach: reach) {
+            spots.append(adjusted)
+          }
         }
       } else {
         guard let first = route.stops.first else { continue }
@@ -241,17 +270,20 @@ public struct TesseraShiftLoop: Sendable {
     // Shapes that come closer than they are at rest give each other room.
     var placements = spots.map(\.placement)
     let width = Double(still.size.width), height = Double(still.size.height)
-    for index in spots.indices {
-      for other in spots.indices where other != index {
-        var dx = Double(spots[other].placement.position.x - spots[index].placement.position.x)
-        var dy = Double(spots[other].placement.position.y - spots[index].placement.position.y)
-        if still.wrapsPlacements { (dx, dy) = (dx.remainder(dividingBy: width), dy.remainder(dividingBy: height)) }
-        let room = spots[index].room + spots[other].room
-        guard dx * dx + dy * dy < room * room else { continue }
+    let diameter = 2 * (spots.lazy.map(\.room).max() ?? 0)
+    Self.neighbors(
+      count: spots.count, size: still.size, wraps: still.wrapsPlacements, within: diameter,
+      position: { spots[$0].placement.position },
+    ) { index, other in
+      var dx = Double(spots[other].placement.position.x - spots[index].placement.position.x)
+      var dy = Double(spots[other].placement.position.y - spots[index].placement.position.y)
+      if still.wrapsPlacements { (dx, dy) = (dx.remainder(dividingBy: width), dy.remainder(dividingBy: height)) }
+      let room = spots[index].room + spots[other].room
+      guard dx * dx + dy * dy < room * room else { return }
 
-        let scale = spots[index].placement.scale * max(0.02, hypot(dx, dy) / room)
-        placements[index].scale = min(placements[index].scale, scale)
-      }
+      let scale = max(0.02, hypot(dx, dy) / room)
+      placements[index].scale = min(placements[index].scale, spots[index].placement.scale * scale)
+      placements[other].scale = min(placements[other].scale, spots[other].placement.scale * scale)
     }
     placements
       .sort { ($0.zIndex, $0.sourceOrder, $0.occurrenceIndex) < ($1.zIndex, $1.sourceOrder, $1.occurrenceIndex) }
@@ -326,54 +358,122 @@ public struct TesseraShiftLoop: Sendable {
     }
     placement.position = still.wrapsPlacements
       ? ShapePlacementWrapping.wrappedPosition(position, in: still.size) : position
-    placement.rotationRadians = angle / share
-    placement.scale = scale / share * size
-    placement.opacity = opacity / share
-    placement.morphProgress = morph / share
-    placement.colorProgress = color / share
-    return (placement, room / total * open)
+    // Exactly halfway between two settled stops, both cosine weights
+    // vanish. The spot is closed here and keeps the nearest stop's ink.
+    func mean(_ sum: Double, or value: Double) -> Double { share > 0 ? sum / share : value }
+    placement.rotationRadians = mean(angle, or: current.angle)
+    placement.scale = mean(scale, or: current.scale) * size
+    placement.opacity = mean(opacity, or: current.opacity)
+    placement.morphProgress = mean(morph, or: current.morph)
+    placement.colorProgress = mean(color, or: current.color)
+    return (placement, total > 0 ? room / total * open : 0)
+  }
+
+  /// Layout and matching are each independent across steps. Keep at most
+  /// one step per processor in flight and restore chronological order.
+  private static func buildSteps<Value: Sendable>(
+    _ count: Int, _ build: @escaping @Sendable (Int) async throws -> Value,
+  ) async throws -> [Value] {
+    try await withThrowingTaskGroup(of: (Int, Value).self) { group in
+      let capacity = max(1, ProcessInfo.processInfo.activeProcessorCount)
+      var results = [Value?](repeating: nil, count: count)
+      for step in 0..<count {
+        if step >= capacity, let (index, value) = try await group.next() {
+          results[index] = value
+        }
+        try Task.checkCancellation()
+        group.addTask {
+          try Task.checkCancellation()
+          return try await (step, build(step))
+        }
+      }
+      for try await (index, value) in group { results[index] = value }
+      try Task.checkCancellation()
+      return results.compactMap(\.self)
+    }
+  }
+
+  /// Visit each potentially overlapping pair once. The same index can
+  /// then match points in the next frame, including across a tile seam.
+  @discardableResult
+  private static func neighbors(
+    count: Int, size: CGSize, wraps: Bool, within radius: Double, position: (Int) -> CGPoint,
+    visit: (Int, Int) -> Void,
+  ) -> MultiCellSpatialGrid {
+    var grid = MultiCellSpatialGrid(
+      tileSize: size, preferredCellSize: radius, edgeBehavior: wraps ? .seamlessWrapping : .finite,
+      expectedColliderCapacity: count,
+    )
+    for index in 0..<count {
+      let point = position(index)
+      grid.forEachNeighbor(around: point, radius: radius) { visit(index, $0) }
+      grid.insert(colliderIndex: index, position: point, paddedRadius: 0)
+    }
+    return grid
   }
 
   /// Follows every spot from step to step. Most stay where they are, and the others go to a free place close by, first
   /// among spots with the same shape.
   private static func routes(
     through frames: [[SnapshotPlacementDescriptor]], size: CGSize, wraps: Bool, shortestVisit: Int,
-  ) -> [Route] {
+  ) async throws -> [Route] {
     let shapes = Double(frames.reduce(0) { $0 + $1.count }) / Double(max(1, frames.count))
     let spacing = Double(size.width * size.height / max(1, shapes)).squareRoot()
     let width = Double(size.width), height = Double(size.height)
-    func way(_ a: SnapshotPlacementDescriptor, _ b: SnapshotPlacementDescriptor) -> (x: Double, y: Double) {
+    @Sendable func way(_ a: SnapshotPlacementDescriptor, _ b: SnapshotPlacementDescriptor) -> (x: Double, y: Double) {
       let dx = Double(b.position.x - a.position.x), dy = Double(b.position.y - a.position.y)
       return wraps ? (dx.remainder(dividingBy: width), dy.remainder(dividingBy: height)) : (dx, dy)
     }
-    func turn(_ a: SnapshotPlacementDescriptor, _ b: SnapshotPlacementDescriptor) -> Double {
+    @Sendable func turn(_ a: SnapshotPlacementDescriptor, _ b: SnapshotPlacementDescriptor) -> Double {
       (b.rotationRadians - a.rotationRadians).remainder(dividingBy: 2 * .pi)
     }
-    let rooms = frames.map { shapes in
-      shapes.map { shape in
-        shapes.reduce(spacing * spacing) { closest, other in
-          let way = way(shape, other), distance = way.x * way.x + way.y * way.y
-          return distance > 0 ? min(closest, distance) : closest
-        }.squareRoot() / 2
-      }
-    }
-    // next[step][index] is the same spot one step later.
-    var next: [[Int?]] = [], isFirst = frames.map { Array(repeating: true, count: $0.count) }
-    for step in frames.indices {
+    let matches = try await buildSteps(frames.count) { step in
       let source = frames[step], target = frames[(step + 1) % frames.count]
+      var nearest = Array(repeating: spacing * spacing, count: source.count)
+      var distinct = true
+      var grid = neighbors(
+        count: source.count, size: size, wraps: wraps, within: spacing, position: { source[$0].position },
+      ) { index, other in
+        let delta = way(source[index], source[other])
+        let distance = delta.x * delta.x + delta.y * delta.y
+        guard distance > 0 else {
+          distinct = false
+          return
+        }
+
+        nearest[index] = min(nearest[index], distance)
+        nearest[other] = min(nearest[other], distance)
+      }
+
       func cost(_ a: Int, _ b: Int) -> Double {
         let way = way(source[a], target[b]), turn = turn(source[a], target[b])
         return way.x * way.x + way.y * way.y + turn * turn * spacing * spacing * 0.02
       }
+
+      // A spot can stay with its own shape if its move, including the turn penalty,
+      // costs less than travelling a third of the way to its closest neighbor.
+      // Every other source would pay more just to reach that target. When all
+      // spots agree, sorting pairs and looking for shorter swaps cannot change it.
+      let rooms = nearest.map { $0.squareRoot() / 2 }
+      if distinct, source.count == target.count, source.indices.allSatisfy({ index in
+        source[index].renderSymbolId == target[index].renderSymbolId && 9 * cost(index, index) < nearest[index]
+      }) {
+        return (rooms: rooms, next: source.indices.map { Optional($0) })
+      }
+
       var links = [Int?](repeating: nil, count: source.count), isTaken = [Bool](repeating: false, count: target.count)
       for keepsShape in [true, false] {
         var pairs: [(cost: Double, source: Int, target: Int)] = []
-        for index in source.indices where links[index] == nil {
-          for other in target.indices where isTaken[other] == false {
-            guard (source[index].renderSymbolId == target[other].renderSymbolId) == keepsShape else { continue }
+        // The turn penalty is nonnegative. Only this radius can pass
+        // the cost test. Sorting below retains the original tie order.
+        let limit = spacing * spacing * 2.6
+        for other in target.indices where !isTaken[other] {
+          grid.forEachNeighbor(around: target[other].position, radius: limit.squareRoot()) { index in
+            guard links[index] == nil,
+                  (source[index].renderSymbolId == target[other].renderSymbolId) == keepsShape else { return }
 
             let cost = cost(index, other)
-            if cost < spacing * spacing * 2.6 { pairs.append((cost, index, other)) }
+            if cost < limit { pairs.append((cost, index, other)) }
           }
         }
         pairs.sort { ($0.cost, $0.source, $0.target) < ($1.cost, $1.source, $1.target) }
@@ -392,8 +492,11 @@ public struct TesseraShiftLoop: Sendable {
           }
         }
       }
-      for case let link? in links { isFirst[(step + 1) % frames.count][link] = false }
-      next.append(links)
+      return (rooms: rooms, next: links)
+    }
+    var isFirst = frames.map { Array(repeating: true, count: $0.count) }
+    for step in frames.indices {
+      for case let link? in matches[step].next { isFirst[(step + 1) % frames.count][link] = false }
     }
 
     var routes: [Route] = [], isUsed = frames.map { Array(repeating: false, count: $0.count) }
@@ -407,10 +510,10 @@ public struct TesseraShiftLoop: Sendable {
         if look == route.looks.count { route.looks.append(shape) }
         var stop = Route.Stop(
           position: shape.position, angle: shape.rotationRadians, scale: shape.scale, opacity: shape.opacity,
-          morph: shape.morphProgress, color: shape.colorProgress, room: rooms[step][current], look: look,
+          morph: shape.morphProgress, color: shape.colorProgress, room: matches[step].rooms[current], look: look,
           number: shape.occurrenceIndex,
         )
-        index = next[step][current]
+        index = matches[step].next[current]
         step = (step + 1) % frames.count
         if let index {
           (stop.dx, stop.dy) = way(shape, frames[step][index])
@@ -425,6 +528,7 @@ public struct TesseraShiftLoop: Sendable {
     }
     // Spots that appear along the way come first. Everything left goes around in circles.
     for step in frames.indices {
+      try Task.checkCancellation()
       for index in frames[step].indices where isFirst[step][index] { follow(step, index) }
     }
     for index in frames.first?.indices ?? 0..<0 where isUsed[0][index] == false { follow(0, index) }

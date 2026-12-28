@@ -254,7 +254,7 @@ extension MosaicPlacementPlanner {
       for tile in 0..<block.count { varied.renderModel.fit?.shapes[.pinned(Self.id(pin.id, in: tile))] = shape }
     }
     try Task.checkCancellation()
-    await varied.spreadFit()
+    try await varied.spreadFit()
     return varied
   }
 

@@ -322,7 +322,7 @@ public struct TesseraAlphaMaskRegion: Hashable, Sendable {
   }
 }
 
-package struct TesseraResolvedPolygonRegion: Sendable {
+package struct TesseraResolvedPolygonRegion: Hashable, Sendable {
   package var points: [CGPoint]
   package var bounds: CGRect
   package var samplingBounds: CGRect

@@ -40,7 +40,7 @@ package enum ShapePlacementCollision {
 
   /// Lightweight counters for profiling collision behavior in tests/benchmarks.
   package final class Diagnostics {
-    package struct Summary: Equatable {
+    package struct Summary: Equatable, Sendable {
       package var pairChecks = 0
       package var broadPhaseRejects = 0
       package var circleFastPathChecks = 0

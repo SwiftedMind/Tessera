@@ -9,6 +9,605 @@ import SwiftUI
 import Testing
 
 struct PatternFitTests {
+  private func measuredFit(in snapshot: TesseraSnapshot) throws -> SnapshotFit {
+    try #require(snapshot.renderModel.fit)
+  }
+
+  @Test @MainActor
+  func `Artwork preparation sees the resolved copies and pin before Fit and can be interrupted`() async throws {
+    let id = UUID()
+    var pending = true, draws: [Int] = [], recordings: [Int] = []
+    func visit(_ index: Int) {
+      if pending { draws.append(index) } else { recordings.append(index) }
+    }
+    let symbol = TesseraSymbol(id: id, collisionShape: .circle(center: .zero, radius: 8), variantCount: 3) { copy in
+      let _ = visit(copy.variantIndex)
+      Circle().fill(.blue).frame(width: 14, height: 14)
+    }
+    let pin = TesseraPinnedSymbol(id: id, position: .centered(), collisionShape: .circle(center: .zero, radius: 8)) {
+      let _ = visit(-1)
+      Rectangle().fill(.red).frame(width: 11, height: 11)
+    }
+    let pattern = Pattern(symbols: [symbol], placement: .grid(columns: 3, rows: 3, seed: 11), fit: .init(amount: 0.6))
+    let renderer = TesseraRenderer(pattern)
+    @MainActor func render(interrupt: Bool) async throws {
+      _ = try await renderer.makeSnapshot(
+        mode: .tile(size: CGSize(width: 128, height: 128)), seed: .fixed(11), pinnedSymbols: [pin],
+        preparingArtwork: { snapshot in
+          #expect(draws.isEmpty)
+          for view in snapshot.symbolViews { _ = view() }
+          pending = false
+          if interrupt { withUnsafeCurrentTask { $0?.cancel() } }
+        },
+      )
+    }
+    let attempt = Task { @MainActor in try await render(interrupt: true) }
+    do {
+      try await attempt.value
+      Issue.record("The cancelled snapshot should not have completed")
+    } catch is CancellationError {}
+    #expect(draws.sorted() == [-1, 0, 1, 2])
+    #expect(recordings.isEmpty)
+    pending = true
+    draws = []
+    try await render(interrupt: false)
+    #expect(draws.sorted() == [-1, 0, 1, 2])
+    #expect(recordings.sorted() == draws.sorted())
+  }
+
+  @Test @MainActor
+  func `Artwork preparation includes a pin above a separate layer even when it shares a symbol ID`() async throws {
+    let id = UUID()
+    var pending = true, prepared: [String] = [], measured: [String] = []
+    func visit(_ part: String) {
+      if pending { prepared.append(part) } else { measured.append(part) }
+    }
+    let shape = TesseraSymbol(id: id, collisionShape: .circle(center: .zero, radius: 5)) {
+      let _ = visit("layer")
+      Circle().frame(width: 10, height: 10)
+    }
+    let pin = TesseraPinnedSymbol(id: id, position: .centered(), collisionShape: .circle(center: .zero, radius: 6)) {
+      let _ = visit("pin")
+      Rectangle().frame(width: 12, height: 12)
+    }
+    let pattern = Pattern(
+      symbols: [], placement: .grid(columns: 1, rows: 1),
+      additionalLayers: [.init(symbols: [shape], placement: .grid(columns: 3, rows: 3), interaction: .independent)],
+      fit: .init(amount: 0.6),
+    )
+    _ = try await TesseraRenderer(pattern).makeSnapshot(
+      mode: .tile(size: CGSize(width: 128, height: 128)), seed: .fixed(11), pinnedSymbols: [pin],
+      preparingArtwork: { snapshot in
+        for view in snapshot.symbolViews { _ = view() }
+        pending = false
+      },
+    )
+    #expect(prepared.sorted() == ["layer", "pin"])
+    #expect(measured.sorted() == prepared.sorted())
+  }
+
+  @Test(arguments: [MosaicRendering.clipped, .contained, .unclipped]) @MainActor
+  func `Artwork preparation visits the mosaic variants and only a mask used for clipping`(
+    rendering: MosaicRendering,
+  ) async throws {
+    var copies: [Int] = [], masks = 0
+    let mask = TesseraSymbol(collisionShape: .circle(center: .zero, radius: 58)) {
+      let _ = masks += 1
+      Circle().frame(width: 116, height: 116)
+    }
+    let fill = TesseraSymbol(collisionShape: .circle(center: .zero, radius: 4), variantCount: 3) { copy in
+      let _ = copies.append(copy.variantIndex)
+      Rectangle().frame(width: 8, height: 8)
+    }
+    let mosaic = Mosaic(
+      mask: MosaicMask(symbol: mask), symbols: [fill],
+      placement: .grid(columns: 8, rows: 8, seed: 33), rendering: rendering,
+    )
+    let pattern = Pattern(symbols: [], placement: .grid(columns: 1, rows: 1), mosaics: [mosaic])
+    let snapshot = try await TesseraRenderer(pattern).makeSnapshot(
+      mode: .canvas(size: CGSize(width: 128, height: 128), edgeBehavior: .finite), seed: .fixed(11),
+      preparingArtwork: { snapshot in
+        for view in snapshot.symbolViews { _ = view() }
+      },
+    )
+    let layer = try #require(snapshot.renderModel.mosaics.first)
+    #expect(layer.drawing.placements.count > 3)
+    #expect(copies.sorted() == [0, 1, 2])
+    #expect(masks == (rendering == .unclipped ? 0 : 1))
+  }
+
+  @Test @MainActor
+  func `Fixed Fit frames follow each copy and pin only when a canvas needs new artwork`() async throws {
+    let id = UUID(), store = TesseraRenderer.FitMeasurements()
+    var copies: [Int] = [], pins = 0
+    func size(_ context: SymbolPlacementContext) -> CGSize {
+      CGSize(width: 19.25 + 4 * CGFloat(context.variantIndex), height: 23.625)
+    }
+    let shape = TesseraSymbol(id: id, collisionShape: .circle(center: .zero, radius: 11), variantCount: 3) { context in
+      let frame = size(context)
+      Rectangle().fill(.blue).frame(width: frame.width, height: frame.height)
+    }.cachingArtwork(naturalSize: { context in
+      copies.append(context.variantIndex)
+      return context.variantIndex == 1 ? nil : size(context)
+    }) { $0.variantIndex }
+    let pin = TesseraPinnedSymbol(id: id, position: .centered(), collisionShape: .circle(center: .zero, radius: 8)) {
+      Circle().fill(.red).frame(width: 21.75, height: 25.875)
+    }.cachingArtwork(naturalSize: {
+      pins += 1
+      return CGSize(width: 21.75, height: 25.875)
+    }) { 17 }
+    let pattern = Pattern(symbols: [shape], placement: .grid(columns: 3, rows: 3, seed: 11), fit: .init(amount: 0.6))
+    func render(_ use: TesseraRenderer.FitMeasurements.Use?) async throws -> SnapshotFit {
+      let snapshot = try await TesseraRenderer(pattern).makeSnapshot(
+        mode: .tile(size: CGSize(width: 128, height: 128)), seed: .fixed(11), pinnedSymbols: [pin],
+        fitMeasurements: use,
+      )
+      return try measuredFit(in: snapshot)
+    }
+
+    let automatic = try await render(nil)
+    _ = try await render(.reuse(store))
+    #expect(copies.isEmpty && pins == 0)
+    let canvas = try await render(.canvas(store))
+    defer { withExtendedLifetime(canvas) {} }
+    #expect(canvas.shapes.count == 4)
+    for (key, shape) in canvas.shapes {
+      let reference = try #require(automatic.shapes[key])
+      #expect(shape.area == reference.area)
+      #expect(shape.radius == reference.radius)
+      #expect(shape.colors.first?.color == reference.colors.first?.color)
+    }
+    _ = try await render(.canvas(store))
+    #expect(copies.sorted() == [0, 1, 2])
+    #expect(pins == 1)
+  }
+
+  @Test @MainActor
+  func `Fit keeps the concrete key type across previews and live drawings`() async throws {
+    let id = UUID()
+    let store = TesseraRenderer.FitMeasurements()
+    func render(_ key: some Hashable & Sendable, side: CGFloat,
+                use: TesseraRenderer.FitMeasurements.Use) async throws -> FitShape {
+      let symbol = TesseraSymbol(id: id, collisionShape: .circle(center: .zero, radius: 11)) {
+        Rectangle().fill(.blue).frame(width: side, height: side)
+      }.cachingArtwork { _ in key }
+      let pattern = Pattern(symbols: [symbol], placement: .grid(columns: 2, rows: 2, seed: 11), fit: .init(amount: 0.6))
+      let snapshot = try await TesseraRenderer(pattern).makeSnapshot(
+        mode: .tile(size: CGSize(width: 128, height: 128)), seed: .fixed(11), fitMeasurements: use,
+      )
+      return try #require(snapshot.renderModel.fit?.shapes[.generated(id)])
+    }
+
+    let small = try await render(Int(1), side: 12, use: .canvas(store))
+    defer { withExtendedLifetime(small) {} }
+    let large = try await render(UInt(1), side: 40, use: .reuse(store))
+    #expect(large.area > small.area)
+    let medium = try await render(Int16(1), side: 24, use: .canvas(store))
+    #expect(medium.area > small.area && medium.area < large.area)
+  }
+
+  @Test @MainActor
+  func `two layers sharing a shape measure a single view`() async throws {
+    var draws = 0
+    let symbol = TesseraSymbol(id: UUID(), collisionShape: .circle(center: .zero, radius: 11)) {
+      let _ = draws += 1
+      Circle().fill(.green).frame(width: 22, height: 22)
+    }
+    var pattern = Pattern(symbols: [symbol], placement: .grid(columns: 2, rows: 2, seed: 11), fit: .init(amount: 0.6))
+    let mode = Mode.tile(size: CGSize(width: 128, height: 128))
+    _ = try await TesseraRenderer(pattern).makeSnapshot(mode: mode, seed: .fixed(11))
+    let single = draws
+    try #require(single > 0)
+    draws = 0
+    pattern.additionalLayers = [
+      .init(id: UUID(), symbols: [symbol], placement: .grid(columns: 3, rows: 3, seed: 2), interaction: .independent),
+    ]
+    let both = try await TesseraRenderer(pattern).makeSnapshot(mode: mode, seed: .fixed(11))
+    #expect(both.renderModel.fitLayers.count == 2)
+    #expect(draws == single)
+  }
+
+  @Test @MainActor
+  func `SwiftUI Fit measurements follow the drawing, even when keys collide and pins share IDs`() async throws {
+    struct Input: Hashable {
+      let side: Int
+      func hash(into hasher: inout Hasher) { hasher.combine(0) }
+    }
+
+    let id = UUID()
+    var draws = 0, pins = 0, turns = 0
+    let measurements = TesseraRenderer.FitMeasurements { turns += 1 }
+    func render(_ side: Int, pin: Int, caching: Bool = true, preview: Bool = true,
+                refresh: Bool = false) async throws -> SnapshotFit {
+      let shape = TesseraSymbol(id: id, collisionShape: .circle(center: .zero, radius: 11)) {
+        let _ = draws += 1
+        Rectangle().fill(.red).frame(width: CGFloat(side), height: CGFloat(side))
+      }
+      let fixed = TesseraPinnedSymbol(id: id, position: .centered(), collisionShape: .circle(
+        center: .zero,
+        radius: 8,
+      )) {
+        let _ = pins += 1
+        Circle().fill(.blue).frame(width: CGFloat(pin), height: CGFloat(pin))
+      }.cachingArtwork { Input(side: pin) }
+      var pattern = Pattern(
+        symbols: [caching ? shape.cachingArtwork { _ in Input(side: side) } : shape],
+        placement: .grid(columns: 2, rows: 2, seed: 11),
+      )
+      pattern.fit = .init(amount: 0.6)
+      let snapshot = try await TesseraRenderer(pattern).makeSnapshot(
+        mode: .tile(size: CGSize(width: 128, height: 128)), seed: .fixed(11), pinnedSymbols: [fixed],
+        fitMeasurements: refresh ? .canvas(measurements) : preview ? .reuse(measurements) : nil,
+      )
+      return try measuredFit(in: snapshot)
+    }
+
+    let first = try await render(12, pin: 12)
+    let square = try #require(first.shapes[.generated(id)])
+    let circle = try #require(first.shapes[.pinned(id)])
+    #expect(square.area > circle.area)
+    let prior = (draws, pins)
+    let firstTurns = turns
+    #expect(firstTurns > 0)
+    _ = try await render(12, pin: 12)
+    #expect(draws == prior.0)
+    #expect(pins == prior.1)
+    _ = try await render(12, pin: 12, preview: false)
+    #expect(draws > prior.0)
+    #expect(pins > prior.1)
+    // The card can keep the grid without keeping a discarded canvas's mask alive.
+    weak var canvasMeasurement: FitShape.CanvasMeasurement?
+    func refreshCanvas() async throws {
+      let fit = try await render(12, pin: 17, refresh: true)
+      canvasMeasurement = fit.shapes[.generated(id)]?.canvasMeasurement
+      #expect(canvasMeasurement != nil)
+    }
+
+    let beforeRefresh = (draws, pins)
+    try await refreshCanvas()
+    #expect(turns == firstTurns)
+    #expect(draws > beforeRefresh.0)
+    #expect(pins > beforeRefresh.1)
+    let afterRefresh = (draws, pins)
+    _ = try await render(12, pin: 17)
+    #expect(draws == afterRefresh.0)
+    #expect(pins == afterRefresh.1)
+    #expect(canvasMeasurement == nil)
+    let newer = try await render(24, pin: 12)
+    #expect(try #require(newer.shapes[.generated(id)]).area > square.area * 3)
+    #expect(try #require(newer.shapes[.pinned(id)]).area == circle.area)
+    let uncached = try await render(6, pin: 24, caching: false)
+    #expect(try #require(uncached.shapes[.generated(id)]).area < square.area)
+    #expect(try #require(uncached.shapes[.pinned(id)]).area > circle.area * 3)
+  }
+
+  @Test @MainActor
+  func `Interrupting a preview waiting for its drawing turn leaves the next request fresh`() async throws {
+    var draws = 0, turns = 0
+    let measurements = TesseraRenderer.FitMeasurements {
+      turns += 1
+      if turns == 1 { withUnsafeCurrentTask { $0?.cancel() } }
+    }
+    let symbol = TesseraSymbol(collisionShape: .circle(center: .zero, radius: 11)) {
+      let _ = draws += 1
+      Circle().fill(.blue).frame(width: 14, height: 14)
+    }.cachingArtwork { _ in 14 }
+    var pattern = Pattern(symbols: [symbol], placement: .grid(columns: 2, rows: 2, seed: 11))
+    pattern.fit = .init(amount: 0.6)
+    let renderer = TesseraRenderer(pattern)
+    @MainActor func render() async throws {
+      _ = try await renderer.makeSnapshot(
+        mode: .tile(size: CGSize(width: 128, height: 128)), seed: .fixed(11), fitMeasurements: .reuse(measurements),
+      )
+    }
+    let interrupted = Task { @MainActor in try await render() }
+    do {
+      try await interrupted.value
+      Issue.record("A cancelled recording should not publish its measurements")
+    } catch is CancellationError {}
+    #expect(draws == 0)
+    try await render()
+    #expect(draws > 0)
+    #expect(turns == 2)
+    let finished = draws
+    try await render()
+    #expect(turns == 2)
+    #expect(draws == finished)
+  }
+
+  @Test @MainActor
+  func `A preview borrows the exact live artwork when the drawing set exceeds its budget`() async throws {
+    struct Pigment: Hashable {
+      let blue: Bool
+      func hash(into hasher: inout Hasher) { hasher.combine(0) }
+    }
+
+    let id = UUID()
+    let store = TesseraRenderer.FitMeasurements()
+    var draws = 0
+
+    func render(blue: Bool, use: TesseraRenderer.FitMeasurements.Use) async throws -> SnapshotFit {
+      let symbol = TesseraSymbol(id: id, collisionShape: .circle(center: .zero, radius: 24), variantCount: 64) { _ in
+        let _ = draws += 1
+        Rectangle()
+          .fill(Color(.sRGB, red: blue ? 0 : 1, green: 0, blue: blue ? 1 : 0))
+          .frame(width: 48, height: 48)
+      }.cachingArtwork { _ in Pigment(blue: blue) }
+      let pattern = Pattern(
+        symbols: [symbol], placement: .grid(columns: 8, rows: 8, seed: 39),
+        fit: .init(look: .paper, amount: 0.6),
+      )
+      let snapshot = try await TesseraRenderer(pattern).makeSnapshot(
+        mode: .tile(size: CGSize(width: 512, height: 512)), seed: .fixed(39), fitMeasurements: use,
+      )
+      let fit = try measuredFit(in: snapshot)
+      #expect(fit.shapes.count == 64)
+      return fit
+    }
+
+    // 64 full square grids exceed the card cache. Keep the current canvas alive.
+    let red = try await render(blue: false, use: .canvas(store))
+    defer { withExtendedLifetime(red) {} }
+    let originalDraws = draws
+    let preview = try await render(blue: false, use: .reuse(store))
+    #expect(draws == originalDraws)
+    #expect(preview.shapes.allSatisfy { $0.value.samples === red.shapes[$0.key]?.samples })
+    #expect(preview.shapes.values.allSatisfy { $0.canvasMeasurement == nil })
+
+    // Same symbol, variant, mask and key hash, but different ink.
+    let changed = try await render(blue: true, use: .reuse(store))
+    #expect(draws > originalDraws)
+    #expect(changed.shapes.values.allSatisfy { $0.colors.first?.color == .init(red: 0, green: 0, blue: 1) })
+    let afterPreview = draws
+    let continued = try await render(blue: false, use: .canvas(store))
+    #expect(draws == afterPreview)
+    #expect(continued.shapes.values.allSatisfy { $0.colors.first?.color == .init(red: 1, green: 0, blue: 0) })
+    let blue = try await render(blue: true, use: .canvas(store))
+    #expect(draws > afterPreview)
+    defer { withExtendedLifetime(blue) {} }
+    let refreshedDraws = draws
+    let updated = try await render(blue: true, use: .reuse(store))
+    #expect(draws == refreshedDraws)
+    #expect(updated.shapes.values.allSatisfy { $0.colors.first?.color == .init(red: 0, green: 0, blue: 1) })
+
+    // Both windows still have their original snapshots. Neither should have to
+    // record its views again when the other brings its canvas up to date.
+    let earlier = try await render(blue: false, use: .canvas(store))
+    #expect(earlier.shapes.allSatisfy { $0.value.samples === red.shapes[$0.key]?.samples })
+    #expect(draws == refreshedDraws)
+    _ = try await render(blue: true, use: .canvas(store))
+    #expect(draws == refreshedDraws)
+  }
+
+  @Test(arguments: [PatternFit.Look.grow, .dots])
+  func `A varied block keeps the first tile's reach even when its own layout was already drawn`(
+    look: PatternFit.Look,
+  ) async throws {
+    let symbol = Symbol.vector(
+      id: UUID(), collider: .shape(.circle(center: .zero, radius: 11)),
+      graphic: Self.dot(radius: 11, ink: .init(red: 1, green: 0, blue: 0)),
+    )
+    func render(_ count: Int) async throws -> TesseraSnapshot {
+      var pattern = Pattern(symbols: [symbol], placement: .grid(columns: count, rows: count, seed: 33))
+      pattern.fit = .init(look: look, amount: 0.6, gap: 3)
+      return try await TesseraRenderer(pattern).makeSnapshot(
+        mode: .tile(size: CGSize(width: 149, height: 173)), seed: .fixed(33),
+      )
+    }
+
+    let original = try await render(2)
+    var block = try await render(4)
+    let first = try #require(original.renderModel.fit)
+    let independent = try #require(block.renderModel.fit)
+    try #require(first.growth != independent.growth)
+
+    // Spreading starts with the first tile's fit and the full block's placements.
+    block.renderModel.fit = first
+    try await block.spreadFit()
+    #expect(block.renderModel.fit?.growth == first.growth)
+    let fresh = try await render(4)
+    #expect(fresh.renderModel.fit?.growth == independent.growth)
+  }
+
+  @Test func `Fresh snapshots follow the current artwork and inks even when the symbol ID stays the same`(
+  ) async throws {
+    let id = UUID()
+    let red = VectorGraphic.RGBA(red: 1, green: 0, blue: 0)
+    let blue = VectorGraphic.RGBA(red: 0, green: 0, blue: 1)
+    func render(_ graphic: VectorGraphic, _ fit: PatternFit) async throws -> TesseraSnapshot {
+      var pattern = Pattern(
+        symbols: [.vector(id: id, collider: .shape(.circle(center: .zero, radius: 11)), graphic: graphic)],
+        placement: .grid(columns: 3, rows: 4, seed: 8),
+      )
+      pattern.fit = fit
+      return try await TesseraRenderer(pattern).makeSnapshot(
+        mode: .tile(size: CGSize(width: 149, height: 173)), seed: .fixed(8),
+      )
+    }
+
+    let fit = PatternFit(look: .glass, amount: 0.6, gap: 3, ink: .shapes)
+    let first = try await render(Self.dot(radius: 11, ink: red), fit)
+    let second = try await render(Self.dot(radius: 11, ink: blue), fit)
+    let old = try #require(first.renderModel.fit?.tiles[.base]?[0])
+    let new = try #require(second.renderModel.fit?.tiles[.base]?[0])
+    #expect(old.pieces.map(\.path) == new.pieces.map(\.path))
+    #expect(old.ink != new.ink)
+    #expect(new.pieces.last?.color == new.ink)
+
+    let changed = try await render(Self.star(points: 6, radius: 11, notch: 3), fit)
+    let star = try #require(changed.renderModel.fit?.tiles[.base]?[0])
+    #expect(star.pieces.map(\.path) != new.pieces.map(\.path))
+
+    // A refit constructs a private field. Shared panes must gain leads on entering Glass
+    // and lose them on leaving, with each look painting its own colors.
+    for next in [PatternFit(look: .paper, amount: 0.85, gap: 5, inks: [red]),
+                 PatternFit(look: .grow, amount: 0.85, gap: 5, inks: [blue]),
+                 PatternFit(look: .glass, amount: 0.85, gap: 5, inks: [red]),
+                 PatternFit(look: .paper, amount: 0.85, gap: 5, inks: [blue]),
+                 PatternFit(look: .dots, amount: 0.58, gap: 3, inks: [blue])] {
+      let fresh = try await render(Self.dot(radius: 11, ink: blue), next)
+      let tiles = try #require(fresh.renderModel.fit?.tiles[.base])
+      let refitted = try #require(second.refitted(next)?.renderModel.fit?.tiles[.base])
+      #expect(tiles.count == refitted.count)
+      for (index, tile) in tiles {
+        #expect(tile.pieces.map(\.path) == refitted[index]?.pieces.map(\.path))
+        #expect(tile.pieces.map(\.color) == refitted[index]?.pieces.map(\.color))
+      }
+    }
+  }
+
+  @Test func `Synchronous refits still finish inside a cancelled task`() async throws {
+    let snapshot = try await Self.snapshot(fit: .init(amount: 0.6))
+    let glass = PatternFit(look: .glass, amount: 0.85, gap: 4)
+    let expected = try #require(snapshot.refitted(glass)?.renderModel.fit?.tiles[.base])
+    let refitted = await Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      return snapshot.refitted(glass)
+    }.value
+    let tiles = try #require(refitted?.renderModel.fit?.tiles[.base])
+    #expect(!expected.isEmpty)
+    #expect(tiles.count == expected.count)
+    for (index, tile) in expected {
+      #expect(tile.pieces.map(\.path) == tiles[index]?.pieces.map(\.path))
+    }
+  }
+
+  @Test func `Planning around an edited base matches rebuilding the layers and includes pins in Fit`() async throws {
+    let replacement = UUID(), copy = UUID(), accent = UUID()
+    var pattern = Pattern(
+      symbols: [
+        .vector(collider: .shape(.circle(center: .zero, radius: 10)), graphic: Self.dot(radius: 10)),
+        .vector(id: replacement, collider: .shape(.circle(center: .zero, radius: 8)),
+                graphic: Self.star(points: 5, radius: 8, notch: 3)),
+      ],
+      placement: .grid(columns: 3, rows: 3, seed: 11),
+      additionalLayers: [.init(
+        id: accent, symbols: [.vector(
+          collider: .shape(.circle(center: .zero, radius: 6)),
+          graphic: Self.dot(radius: 6),
+        )],
+        placement: .grid(columns: 5, rows: 5, seed: 12), interaction: .avoidPreviousLayers,
+      )],
+    )
+    pattern.fit = .init(amount: 0.75, gap: 2)
+    let renderer = TesseraRenderer(pattern)
+    let mode = Mode.tile(size: CGSize(width: 240, height: 240))
+    let pins = [PinnedSymbol(position: .centered(), collider: .shape(.circle(center: .zero, radius: 6))) {
+      Circle().fill(.blue).frame(width: 12, height: 12)
+    }]
+    let move: @Sendable (TesseraSnapshot) -> TesseraSnapshot = { snapshot in
+      snapshot.arrangingBasePlacements(replacing: [0: replacement],
+                                       duplicating: [(source: 1, id: copy, center: CGPoint(x: 24, y: 24))])
+        .editingBasePlacements([0: .init(center: CGPoint(x: 12, y: 3), rotation: .degrees(22))])
+    }
+    let plain = try await renderer.makeSnapshot(mode: mode, seed: .fixed(11), pinnedSymbols: pins)
+    let first = move(plain)
+    let replayed = first.replayingBasePlacements { generated in
+      #expect(generated.renderModel.fit == nil)
+      #expect(generated.originalBasePlacements.count == plain.originalBasePlacements.count)
+      return move(generated)
+    }
+    #expect(first.originalBasePlacements.map(\.displayedCenter) == replayed.originalBasePlacements
+      .map(\.displayedCenter))
+    let final = try #require(replayed.renderModel.fit)
+    for (layer, tiles) in try #require(first.renderModel.fit).tiles {
+      #expect(tiles.count == final.tiles[layer]?.count)
+      for (index, tile) in tiles {
+        #expect(tile.pieces.map(\.path) == final.tiles[layer]?[index]?.pieces.map(\.path))
+      }
+    }
+
+    let planned = try await renderer.makeSnapshot(
+      mode: mode, seed: .fixed(11), pinnedSymbols: pins, adjustingPlacements: .base(move),
+    )
+    let rebuilt = try await renderer.rebuildAdditionalLayers(
+      in: move(plain), mode: mode, seed: .fixed(11), pinnedSymbols: pins,
+    )
+    #expect(planned.originalBasePlacements.count == plain.originalBasePlacements.count + 1)
+    #expect(planned.renderModel.basePlacements.map(\.position) == rebuilt.renderModel.basePlacements.map(\.position))
+    #expect(planned.originalPlacements(inLayer: accent).map(\.center)
+      == rebuilt.originalPlacements(inLayer: accent).map(\.center))
+    let fit = try #require(planned.renderModel.fit)
+    let old = try #require(rebuilt.renderModel.fit)
+    #expect(fit.tiles[.pins]?.count == 1)
+    #expect(fit.tiles[.additional(accent)]?.isEmpty == false)
+    for (layer, tiles) in old.tiles {
+      #expect(tiles.count == fit.tiles[layer]?.count)
+      for (index, tile) in tiles {
+        #expect(tile.pieces.map(\.path) == fit.tiles[layer]?[index]?.pieces.map(\.path))
+      }
+    }
+
+    let adjusted = try await renderer.makeSnapshot(
+      mode: mode, seed: .fixed(11), pinnedSymbols: pins, adjustingPlacements: .all(move),
+    )
+    #expect(adjusted.originalPlacements(inLayer: accent).map(\.center)
+      == plain.originalPlacements(inLayer: accent).map(\.center))
+    #expect(adjusted.renderModel.basePlacements.map(\.position) == planned.renderModel.basePlacements.map(\.position))
+  }
+
+  @Test func `Replacing a lone placement measures the incoming variant before growing its tile`() async throws {
+    let symbols = [Color.red, .blue].map { color in
+      TesseraSymbol(collider: .shape(.circle(center: .zero, radius: 8)), variantCount: 4) { context in
+        let side = CGFloat(8 + context.variantIndex)
+        Circle().fill(color).frame(width: side, height: side)
+      }
+    }
+    var pattern = Pattern(symbols: symbols, placement: .grid(columns: 1, rows: 1, seed: 11))
+    pattern.fit = .init(amount: 0.8, gap: 2)
+    let renderer = TesseraRenderer(pattern)
+    let mode = Mode.tile(size: CGSize(width: 96, height: 96))
+    let initial = try await renderer.makeSnapshot(mode: mode, seed: .fixed(11))
+    let first = try #require(initial.renderModel.basePlacements.first)
+    let other = try #require(symbols.first { $0.id != first.renderSymbolId }).id
+    let events = renderer.makeSnapshotEvents(mode: mode, seed: .fixed(11), adjustingPlacements: .all {
+      $0.arrangingBasePlacements(replacing: [0: other], duplicating: [])
+    })
+    var result: TesseraSnapshot?
+    for try await event in events {
+      if case let .completed(snapshot) = event { result = snapshot }
+    }
+    let edited = try #require(result)
+    let variant = try #require(edited.renderModel.baseDrawing.variants.first)
+    #expect(variant.symbol.id == other)
+    #expect(initial.renderModel.fit?.shapes[variant.id] == nil)
+    #expect(edited.renderModel.fit?.shapes[variant.id] != nil)
+    #expect(edited.renderModel.fit?.tiles[.base]?[0] != nil)
+  }
+
+  @Test
+  func `Moving the whole pattern across a corner preserves growth and each local outline`() throws {
+    let size = CGSize(width: 192, height: 160)
+    let shape = try #require(FitShape(Self.star(points: 7, radius: 14, notch: 6)))
+    let centers = [CGPoint(x: 2.5, y: 1.5), CGPoint(x: 114.5, y: 28.5), CGPoint(x: 171.5, y: 82.5),
+                   CGPoint(x: 72.5, y: 109.5), CGPoint(x: 3.5, y: 149.5)]
+
+    func field(shift: CGFloat) throws -> FitField {
+      func moved(_ value: CGFloat, _ length: CGFloat) -> CGFloat {
+        (value + shift).truncatingRemainder(dividingBy: length)
+      }
+
+      var placements = centers.map { center in
+        let position = CGPoint(x: moved(center.x, size.width), y: moved(center.y, size.height))
+        return FitField.Placement(shape: shape, center: position, rotation: 0.3, scaleX: -0.75, scaleY: 1)
+      }
+      // A coincident duplicate has no territory of its own.
+      placements.append(placements[0])
+      return try #require(FitField(
+        placements: placements, size: size, wraps: true, margin: 0, samples: size.width * size.height,
+      ))
+    }
+
+    let original = try field(shift: 0), shifted = try field(shift: 64)
+    let growth = original.growth(filling: 0.86)
+    #expect(shifted.growth(filling: 0.86) == growth)
+    let bounds = [FitField.Bounds(inset: 2.75, growth: growth, rounding: 3), .init(inset: -0.5, growth: .infinity)]
+    let outlines = original.outlines(bounds)
+    #expect(outlines[0].compactMap { $0 }.count == centers.count)
+    #expect(outlines[0][centers.count] == nil)
+    #expect(shifted.outlines(bounds) == outlines)
+  }
+
   /// Two dots share a straight border halfway between them, so their tiles must end exactly half a gap before it.
   @Test(arguments: [0, 0.05, 0.28, 0.8, 1.29, 1.52, 1.5708, 1.85, 2.2] as [Double])
   func `Tiles keep half the gap from their border at any angle`(angle: Double) throws {
@@ -67,8 +666,8 @@ struct PatternFitTests {
     for time in [0.0, 0.3, 0.7] {
       let frame = snapshot.at(time: time, motion: .breathe(amplitude: 0.3)), model = frame.renderModel
       let fit = try #require(model.fit)
-      for (tile, entry, _) in fit.placedTiles(in: model, size: snapshot.size) {
-        guard case let .generated(placement, _) = entry else { continue }
+      fit.forEachTile(in: model, size: snapshot.size) { tile, entry, _ in
+        guard case let .generated(placement, _) = entry else { return }
 
         // Right outside the edge of the dot, wherever it is in its breath.
         let rim = stride(from: 0, to: 2 * Double.pi, by: 0.05).map { angle in
@@ -192,6 +791,26 @@ struct PatternFitTests {
         #expect(lines[0]?.contains(CGPoint(x: 40 - toBorder, y: y)) == isInside)
         #expect(lines[1]?.contains(CGPoint(x: toBorder - 40, y: y)) == isInside)
       }
+    }
+  }
+
+  @Test
+  func `Overlapping shapes leave their open neighbor connected without a second link at the far border`() throws {
+    let shape = try #require(FitShape(Self.dot(radius: 30)))
+    let field = try #require(FitField(
+      placements: [35.0, 67, 151].map { x in
+        .init(shape: shape, center: CGPoint(x: x, y: 33), rotation: 0, scaleX: 1, scaleY: 1)
+      },
+      size: CGSize(width: 190, height: 110), wraps: false, margin: 3, samples: 190 * 110,
+    ))
+    let halves = FitLinks(field, amount: 1).halves(.init(
+      link: .thread, amount: 1, width: 3, bend: 0, softness: 0.5, hangs: false,
+    ))
+    #expect(halves.count == 2)
+    #expect(Set(halves.map(\.shape)) == [1, 2])
+    for half in halves {
+      #expect(abs(half.middle.y) < 1)
+      #expect(abs(half.end.y) < 1)
     }
   }
 

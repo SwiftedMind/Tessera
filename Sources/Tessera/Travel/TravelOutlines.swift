@@ -26,16 +26,20 @@ enum TravelOutlines {
     return pieces.indices.contains { above in pieces[..<above].contains { $0.touches(pieces[above]) } }
   }
 
-  /// Every pair of pieces in different inks where one lies on the other.
-  static func coverings(_ parts: [Part]) -> [(below: Int, above: Int)] {
+  /// Only a reversal or an ambiguous image can change the stacking of two inks.
+  /// Save exact path intersections for those pairs.
+  static func keepsOrder(_ parts: [Part], images: [Int?]) -> Bool {
+    guard parts.count > 1 else { return true }
+
     let pieces = parts.map(Piece.init)
-    return parts.indices.flatMap { above in
-      (0..<above).filter {
-        (parts[$0].color != parts[above].color || parts[$0].shade != parts[above].shade)
-          && pieces[$0].touches(pieces[above])
+    for above in parts.indices {
+      for below in 0..<above {
+        if let first = images[below], let second = images[above], first < second { continue }
+        if parts[below].color == parts[above].color, parts[below].shade == parts[above].shade { continue }
+        if pieces[below].touches(pieces[above]) { return false }
       }
-      .map { ($0, above) }
     }
+    return true
   }
 
   private struct Piece {
@@ -227,17 +231,26 @@ enum TravelOutlines {
     return isInside
   }
 
-  /// Whether `point` lies on the outline, give or take `distance`.
-  static func isNear(_ ring: [Point], _ point: Point, _ distance: Double) -> Bool {
-    guard var a = ring.last else { return false }
+  /// Whether this point is close to any edge of the unit drawing.
+  static func isNear(_ rings: [[Point]], _ point: Point) -> Bool {
+    let tolerance = 0.02
+    // The outline has unit radius. Allow for rounding in the projection before rejecting a side.
+    let margin = tolerance + 32 * Double.ulpOfOne
+    let low = point - margin, high = point + margin
+    for ring in rings {
+      guard var a = ring.last else { continue }
 
-    for b in ring {
-      let side = b - a, step = point - a
-      let length = (side * side).sum()
-      let share = length > 0 ? ((side * step).sum() / length).clamped(to: 0...1) : 0
-      let gap = step - side * share
-      if (gap * gap).sum() < distance * distance { return true }
-      a = b
+      for b in ring {
+        defer { a = b }
+        if a.y < low.y && b.y < low.y || a.y > high.y && b.y > high.y
+          || a.x < low.x && b.x < low.x || a.x > high.x && b.x > high.x { continue }
+
+        let side = b - a, step = point - a
+        let length = (side * side).sum()
+        let share = length > 0 ? ((side * step).sum() / length).clamped(to: 0...1) : 0
+        let gap = step - side * share
+        if (gap * gap).sum() < tolerance * tolerance { return true }
+      }
     }
     return false
   }

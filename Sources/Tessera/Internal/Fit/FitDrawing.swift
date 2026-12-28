@@ -14,27 +14,30 @@ extension FitTile {
 
 extension SnapshotFit {
   /// A tile and where its shape is, for every copy that can reach into `area`, or into one repeat.
-  func placedTiles(
+  func forEachTile(
     in model: SnapshotRenderModel,
     size: CGSize,
     covering area: CGRect? = nil,
-  ) -> [(tile: FitTile, entry: SnapshotRenderEntry, center: CGPoint)] {
+    _ visit: (FitTile, SnapshotRenderEntry, CGPoint) -> Void,
+  ) {
     let canvas = area ?? CGRect(origin: .zero, size: size)
     let wraps = ShapePlacementWrapping.wrapOffsets(for: size, edgeBehavior: model.edgeBehavior, covering: canvas)
-    return model.fitLayers.flatMap { layer, drawing, offset, _ in
+    for (layer, drawing, offset, _) in model.fitLayers {
       let tiles = tiles[layer] ?? [:]
-      return drawing.entries.enumerated().flatMap { index, entry in
-        guard let tile = tiles[index] else { return [(tile: FitTile, entry: SnapshotRenderEntry, center: CGPoint)]() }
+      for (index, entry) in drawing.entries.enumerated() {
+        guard let tile = tiles[index] else { continue }
 
         let center = switch entry {
         case let .generated(placement, _):
           CGPoint(x: placement.position.x + offset.width, y: placement.position.y + offset.height)
         case let .pinned(pin, _): pin.resolvedPosition(in: size)
         }
-        let bounds = tile.pieces.reduce(CGRect.null) { $0.union($1.path.boundingRect) }
-        return wraps.map { CGPoint(x: center.x + $0.x, y: center.y + $0.y) }
-          .filter { bounds.offsetBy(dx: $0.x, dy: $0.y).intersects(canvas) }
-          .map { (tile, entry, $0) }
+        for wrap in wraps {
+          let point = CGPoint(x: center.x + wrap.x, y: center.y + wrap.y)
+          if tile.bounds.offsetBy(dx: point.x, dy: point.y).intersects(canvas) {
+            visit(tile, entry, point)
+          }
+        }
       }
     }
   }
@@ -48,8 +51,9 @@ extension SnapshotFit {
     isBlended: Bool,
     motif: (VectorGraphic) -> Int,
   ) -> [VectorScene.Copy] {
-    placedTiles(in: model, size: size, covering: area).map { tile, _, center in
-      let bounds = tile.pieces.reduce(CGRect.null) { $0.union($1.path.boundingRect) }
+    var copies = [VectorScene.Copy]()
+    forEachTile(in: model, size: size, covering: area) { tile, _, center in
+      let bounds = tile.bounds
       let graphic = VectorGraphic(
         size: CGSize(
           width: 2 * max(abs(bounds.minX), abs(bounds.maxX)), height: 2 * max(abs(bounds.minY), abs(bounds.maxY)),
@@ -58,10 +62,11 @@ extension SnapshotFit {
           .shape(path: .init(cgPath: piece.path.cgPath), fill: isBlended ? piece.fill : .solid(piece.color))
         },
       )
-      return VectorScene.Copy(
+      copies.append(VectorScene.Copy(
         motif: motif(graphic), position: center, rotation: 0, scaleX: 1, scaleY: 1, opacity: min(1, tile.opacity),
-      )
+      ))
     }
+    return copies
   }
 }
 
@@ -77,7 +82,7 @@ struct SnapshotFitCanvasView: View {
   var body: some View {
     Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: rendersAsynchronously) { context, _ in
       if let clipPath { context.clip(to: clipPath) }
-      for (tile, entry, center) in fit.placedTiles(in: model, size: size) {
+      fit.forEachTile(in: model, size: size) { tile, entry, center in
         var layer = context
         layer.translateBy(x: center.x, y: center.y)
         if let symbolEmphasis {

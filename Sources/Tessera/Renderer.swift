@@ -10,6 +10,20 @@ import UniformTypeIdentifiers
 
 /// Snapshot-first Tessera renderer that supports compute-once/render-many workflows.
 public struct TesseraRenderer: Sendable {
+  /// Replay saved moves, copies and replacements on the placement worker, before measuring and growing Fit.
+  /// Return the supplied snapshot with placement edits applied. Indices belong to that snapshot alone.
+  public enum PlacementAdjustment: Sendable {
+    /// Edit only the base. Additional layers don't exist yet. They will use the edited
+    /// placements as their obstacles, anchor points and clipping shapes.
+    case base(@Sendable (TesseraSnapshot) -> TesseraSnapshot)
+    /// Edit any layer after all placements have been generated, keeping the other layers in place.
+    case all(@Sendable (TesseraSnapshot) -> TesseraSnapshot)
+  }
+
+  /// Called with the placed and edited artwork, before Fit records it. Use this to
+  /// prepare costly drawings for the resolved copies. Return once they are ready.
+  public typealias ArtworkPreparation = @MainActor @Sendable (TesseraSnapshot) async -> Void
+
   /// Pattern used for snapshot computation.
   public var pattern: Pattern
 
@@ -28,6 +42,21 @@ public struct TesseraRenderer: Sendable {
     regionRendering: RegionRendering = .clipped,
     pinnedSymbols: [PinnedSymbol] = [],
   ) async throws -> TesseraSnapshot {
+    try await makeSnapshot(mode: mode, seed: seed, region: region, regionRendering: regionRendering,
+                           pinnedSymbols: pinnedSymbols, adjustingPlacements: nil)
+  }
+
+  /// Apply placement edits and prepare the resolved artwork before measuring Fit.
+  public func makeSnapshot(
+    mode: Mode,
+    seed: Seed = .automatic,
+    region: Region = .rectangle,
+    regionRendering: RegionRendering = .clipped,
+    pinnedSymbols: [PinnedSymbol] = [],
+    adjustingPlacements adjustment: PlacementAdjustment? = nil,
+    fitMeasurements measurements: FitMeasurements.Use? = nil,
+    preparingArtwork prepare: ArtworkPreparation? = nil,
+  ) async throws -> TesseraSnapshot {
     let pattern = pattern
     let computationActor = computationActor
     let resolvedSize = try resolveSize(for: mode)
@@ -41,6 +70,9 @@ public struct TesseraRenderer: Sendable {
       region: region,
       regionRendering: regionRendering,
       pinnedSymbols: pinnedSymbols,
+      adjustment: adjustment,
+      measurements: measurements,
+      preparingArtwork: prepare,
     ) { _ in }
   }
 
@@ -80,6 +112,21 @@ public struct TesseraRenderer: Sendable {
     regionRendering: RegionRendering = .clipped,
     pinnedSymbols: [PinnedSymbol] = [],
   ) -> AsyncThrowingStream<TesseraComputationEvent, Error> {
+    makeSnapshotEvents(mode: mode, seed: seed, region: region, regionRendering: regionRendering,
+                       pinnedSymbols: pinnedSymbols, adjustingPlacements: nil)
+  }
+
+  /// Emit progress while editing placements and preparing the artwork for Fit.
+  public func makeSnapshotEvents(
+    mode: Mode,
+    seed: Seed = .automatic,
+    region: Region = .rectangle,
+    regionRendering: RegionRendering = .clipped,
+    pinnedSymbols: [PinnedSymbol] = [],
+    adjustingPlacements adjustment: PlacementAdjustment? = nil,
+    fitMeasurements measurements: FitMeasurements.Use? = nil,
+    preparingArtwork prepare: ArtworkPreparation? = nil,
+  ) -> AsyncThrowingStream<TesseraComputationEvent, Error> {
     let pattern = pattern
     let computationActor = computationActor
     return AsyncThrowingStream { continuation in
@@ -103,6 +150,9 @@ public struct TesseraRenderer: Sendable {
             region: region,
             regionRendering: regionRendering,
             pinnedSymbols: pinnedSymbols,
+            adjustment: adjustment,
+            measurements: measurements,
+            preparingArtwork: prepare,
           ) { event in
             continuationBox.continuation.yield(event)
           }
@@ -419,6 +469,9 @@ actor SnapshotComputationActor {
     region: Region,
     regionRendering: RegionRendering,
     pinnedSymbols: [PinnedSymbol],
+    adjustment: TesseraRenderer.PlacementAdjustment? = nil,
+    measurements: TesseraRenderer.FitMeasurements.Use? = nil,
+    preparingArtwork prepare: TesseraRenderer.ArtworkPreparation? = nil,
     onEvent: @escaping @Sendable (TesseraComputationEvent) -> Void,
   ) async throws -> TesseraSnapshot {
     activeComputationID &+= 1
@@ -438,7 +491,8 @@ actor SnapshotComputationActor {
       ),
     )
     let computationTask = Task {
-      try await planner.makeSnapshot(onEvent: onEvent)
+      try await planner.makeSnapshot(adjustment: adjustment, measurements: measurements,
+                                     preparingArtwork: prepare, onEvent: onEvent)
     }
     activeComputationTask = computationTask
 

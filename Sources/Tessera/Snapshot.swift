@@ -101,6 +101,16 @@ public struct TesseraSnapshotView: View {
   var symbolEmphasis: SnapshotSymbolEmphasis?
   /// Drawn in place of the symbols they show.
   private var pictures: [LivePictureStore.Layer: LayerPictures] = [:]
+  private var symbolImageScale: CGFloat?
+
+  /// Resolve ready images once per visible symbol or variant instead of mounting their
+  /// SwiftUI views. Use the same pixels per point the views would request, including
+  /// the current zoom. A nil scale, a missing image or a debug highlight uses the original view.
+  public func usingSymbolImages(at scale: CGFloat?) -> Self {
+    var copy = self
+    copy.symbolImageScale = scale
+    return copy
+  }
 
   init(snapshot: TesseraSnapshot, pictures: [LivePictureStore.Layer: LayerPictures]) {
     self.init(snapshot: snapshot)
@@ -118,7 +128,17 @@ public struct TesseraSnapshotView: View {
     self.debugOverlay = debugOverlay
   }
 
+  @Environment(\.displayScale) private var displayScale
+
+  private func preparedPictures() -> [LivePictureStore.Layer: LayerPictures] {
+    guard let scale = symbolImageScale, scale.isFinite, scale > 0, displayScale.isFinite, displayScale > 0,
+          pictures.isEmpty, debugOverlay.highlightedSymbolIDs.isEmpty else { return pictures }
+
+    return snapshot.renderModel.symbolImages(at: scale, displayScale: displayScale)
+  }
+
   public var body: some View {
+    let pictures = preparedPictures()
     switch snapshot.mode {
     case .tile:
       SnapshotStaticCanvasView(

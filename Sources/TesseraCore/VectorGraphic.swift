@@ -217,14 +217,67 @@ public struct VectorGraphic: Hashable, Sendable {
       case close
     }
 
-    public var commands: [Command]
+    /// Keep a detailed drawing in a single representation. Replaying all of its
+    /// curves on every appearance is expensive, especially on repeated artwork.
+    private enum Storage: Sendable {
+      case commands([Command])
+      case drawing(Path)
+    }
+
+    private var storage: Storage
+    public var commands: [Command] {
+      get {
+        switch storage {
+        case let .commands(list): list
+        case let .drawing(path): Self.commands(of: path.cgPath)
+        }
+      }
+      set { storage = .commands(newValue) }
+      _modify {
+        // Transfer the buffer for in-place edits. Repeated appends must not copy it.
+        var list = commands
+        storage = .commands([])
+        defer { storage = .commands(list) }
+        yield &list
+      }
+    }
+
+    private enum CodingKeys: CodingKey { case commands }
+
+    public init(from decoder: Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      try self.init(commands: container.decode([Command].self, forKey: .commands))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+      var container = encoder.container(keyedBy: CodingKeys.self)
+      try container.encode(commands, forKey: .commands)
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+      if case let .drawing(a) = lhs.storage, case let .drawing(b) = rhs.storage { return a.cgPath == b.cgPath }
+      return lhs.commands == rhs.commands
+    }
+
+    public func hash(into hasher: inout Hasher) { hasher.combine(commands) }
 
     public init(commands: [Command] = []) {
-      self.commands = commands
+      storage = .commands(commands)
     }
 
     /// Creates a `VectorPath` from any `CGPath`.
     public init(cgPath: CGPath) {
+      let list = Self.commands(of: cgPath)
+      // Some native shapes carry special geometry that differs from a path
+      // rebuilt using the very same commands. Preserve command semantics.
+      if list.count >= 64, !cgPath.isEmpty, let immutable = cgPath.copy(), immutable == Self.build(list) {
+        storage = .drawing(Path(immutable))
+      } else {
+        storage = .commands(list)
+      }
+    }
+
+    private static func commands(of cgPath: CGPath) -> [Command] {
       var list: [Command] = []
       cgPath.applyWithBlock { elementPointer in
         let element = elementPointer.pointee
@@ -243,7 +296,7 @@ public struct VectorGraphic: Hashable, Sendable {
           break
         }
       }
-      commands = list
+      return list
     }
 
     /// Creates a `VectorPath` from a SwiftUI `Path`.
@@ -274,6 +327,13 @@ public struct VectorGraphic: Hashable, Sendable {
 
     /// Converts back to a `CGPath`.
     public func makeCGPath() -> CGPath {
+      switch storage {
+      case let .commands(list): Self.build(list)
+      case let .drawing(path): path.cgPath
+      }
+    }
+
+    private static func build(_ commands: [Command]) -> CGPath {
       let mutable = CGMutablePath()
       for command in commands {
         switch command {
@@ -289,13 +349,15 @@ public struct VectorGraphic: Hashable, Sendable {
 
     /// Converts to a SwiftUI `Path`.
     public func makeSwiftUIPath() -> Path {
-      Path(makeCGPath())
+      if case let .drawing(path) = storage { return path }
+      return Path(makeCGPath())
     }
 
     /// Serializes to an SVG `d="..."` attribute string with compact formatting.
     public func svgPathData(precision: Int = 2) -> String {
       func fmt(_ value: CGFloat) -> String { SVGNumber.format(value, precision: precision) }
       var parts: [String] = []
+      let commands = commands
       parts.reserveCapacity(commands.count)
       for command in commands {
         switch command {

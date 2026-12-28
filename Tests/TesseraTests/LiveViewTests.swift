@@ -13,6 +13,105 @@ import Testing
 struct LiveViewTests {
   private static let size = CGSize(width: 240, height: 240)
 
+  // MARK: - Ready symbol images
+
+  @Test(arguments: [CGFloat(1), CGFloat(2)])
+  func `Images keep the exact frames and ink of partial-opacity variants and pins`(scale: CGFloat) async throws {
+    let source = try renderedCGImage(
+      from: Ellipse().fill(LinearGradient(colors: [.orange, .indigo], startPoint: .leading, endPoint: .bottom))
+        .opacity(0.8), size: CGSize(width: 24, height: 31), scale: 2,
+    )
+    let shape = CollisionShape.circle(center: .zero, radius: 5)
+    let size = CGSize(width: 37.125, height: 22.88)
+    let alpha = 0.7963707942320897
+    var offered: Set<Int> = [], built: Set<Int> = []
+    func swatch(_ step: Int) -> some View {
+      built.insert(step)
+      return Image(decorative: source, scale: 1).resizable()
+        .frame(width: size.width, height: size.height).opacity(step > 0 ? alpha : 1)
+    }
+    let symbol = Symbol(collisionShape: shape, variantCount: 6) { swatch($0.variantIndex) }
+      .providingImage { context, proposed in
+        offered.insert(context.variantIndex)
+        guard context.variantIndex != 0, proposed == 0.5 else { return nil }
+
+        return TesseraSymbolImage(source, size: size, opacity: alpha)
+      }
+    let pin = PinnedSymbol(id: symbol.id, position: .centered(), collisionShape: shape) { swatch(-1) }
+      .providingImage { _ in
+        offered.insert(-1)
+        return TesseraSymbolImage(source, size: size)
+      }
+    let still = try await TesseraRenderer(Pattern(symbols: [symbol], placement: .grid(columns: 6, rows: 4)))
+      .makeSnapshot(mode: .tile(size: Self.size), seed: .fixed(12), pinnedSymbols: [pin])
+    let posed = still.posed { shape in
+      .init(offset: CGSize(width: 0.45, height: -3.2), rotation: .degrees(27.5), scale: 1.091,
+            opacity: 0.327858947302523, morphProgress: shape.index.isMultiple(of: 3) ? 0 : 1)
+    }
+    func printTile(_ view: TesseraSnapshotView) throws -> CGImage {
+      try renderedCGImage(from: view.environment(\.displayScale, scale), size: Self.size, scale: scale)
+    }
+    let view = TesseraSnapshotView(snapshot: posed)
+    let original = try printTile(view)
+    #expect(offered.isEmpty)
+    let used = built
+    #expect(used.contains(-1) && used.contains(0) && used.contains { $0 > 0 })
+    built.removeAll()
+    let prepared = try printTile(view.usingSymbolImages(at: 0.5))
+    #expect(offered == used)
+    #if arch(arm64)
+    #expect(built == [0])
+    #else
+    #expect(built == used.subtracting([-1]))
+    #endif
+    #expect(imagesArePixelEqual(original, prepared))
+    let dimmed = view.emphasizingSymbols([UUID()])
+    let faint = try printTile(dimmed)
+    built.removeAll()
+    let preparedFaint = try printTile(dimmed.usingSymbolImages(at: 0.5))
+    #expect(!imagesArePixelEqual(original, faint))
+    #expect(imagesArePixelEqual(faint, preparedFaint))
+    #expect(!built.contains(-1))
+    let collisions = TesseraSnapshotView(snapshot: posed, debugOverlay: .collisionShapes)
+    let outlines = try printTile(collisions)
+    let preparedOutlines = try printTile(collisions.usingSymbolImages(at: 0.5))
+    #expect(!imagesArePixelEqual(original, outlines))
+    #expect(imagesArePixelEqual(outlines, preparedOutlines))
+  }
+
+  @Test
+  func `Blended, highlighted and vector artwork keep their own drawing when a picture is offered`() async throws {
+    var requested = 0
+    let shape = CollisionShape.circle(center: .zero, radius: 10)
+    let symbol = Symbol(collisionShape: shape) { Circle().fill(.red).frame(width: 20, height: 20) }
+      .providingImage { _, _ in
+        requested += 1
+        return nil
+      }
+    let view = try await TesseraSnapshotView(snapshot: grid([symbol]))
+    _ = try image(view.usingSymbolImages(at: .nan))
+    var highlighted = view
+    highlighted.debugOverlay = .init(highlightedSymbolIDs: [symbol.id])
+    _ = try image(highlighted.usingSymbolImages(at: 2))
+    var blended = symbol
+    blended.blendMode = .multiply
+    let mixed = try await grid([blended])
+    _ = try image(TesseraSnapshotView(snapshot: mixed).usingSymbolImages(at: 2))
+    let graphic = VectorGraphic(size: CGSize(width: 20, height: 20), elements: [
+      .shape(path: .ellipse(in: CGRect(x: -10, y: -10, width: 20, height: 20)),
+             fill: .solid(.init(red: 0.8, green: 0.2, blue: 0.4))),
+    ])
+    let vector = Symbol.vector(graphic: graphic).providingImage { _, _ in
+      requested += 1
+      return nil
+    }
+    let vectors = try await grid([vector])
+    _ = try image(TesseraSnapshotView(snapshot: vectors).usingSymbolImages(at: 2))
+    #expect(requested == 0)
+    _ = try image(view.usingSymbolImages(at: 2))
+    #expect(requested > 0)
+  }
+
   // MARK: - Motion of artwork
 
   @Test(arguments: [
@@ -52,6 +151,37 @@ struct LiveViewTests {
     #expect(moving.renderModel.baseDrawing.variants.map(\.context.seed)
       == still.renderModel.baseDrawing.variants.map(\.context.seed))
     #expect(moving.renderModel.baseDrawing.variants.allSatisfy { $0.context.time == 0.4 })
+  }
+
+  @Test
+  func `A sparse wave draws only the current steps and keeps pins and replacement choices`() async throws {
+    var drawn: Set<Int> = []
+    func swatch(_ step: Int) -> some View {
+      drawn.insert(step)
+      return Circle().frame(width: 20, height: 20)
+    }
+    let shape = CollisionShape.circle(center: .zero, radius: 10)
+    let moving = Symbol(collisionShape: shape, variantCount: 20) { swatch($0.variantIndex) }
+    let replacement = Symbol(collisionShape: shape) { swatch(-1) }
+    let choice = Symbol(choiceStrategy: .indexSequence([0]), choices: [moving, replacement])
+    let pin = PinnedSymbol(id: moving.id, position: .centered(), collisionShape: shape) { swatch(-2) }
+    let still = try await TesseraRenderer(Pattern(symbols: [choice], placement: .grid(columns: 2, rows: 2)))
+      .makeSnapshot(mode: .tile(size: Self.size), seed: .fixed(3), pinnedSymbols: [pin])
+
+    func steps(_ snapshot: TesseraSnapshot) throws -> Set<Int> {
+      drawn.removeAll()
+      _ = try image(TesseraSnapshotView(snapshot: snapshot))
+      return drawn
+    }
+    let first = still.posed { .init(morphProgress: $0.index.isMultiple(of: 2) ? 0 : 1) }
+    let second = still.posed { _ in .init(morphProgress: 0.5) }
+    let edited = still.arrangingBasePlacements(replacing: [0: replacement.id], duplicating: [])
+      .posed { _ in .init(morphProgress: 0.5) }
+
+    #expect(try steps(first) == [-2, 0, 19])
+    #expect(try steps(second) == [-2, 10])
+    #expect(try steps(edited) == [-2, -1, 10])
+    #expect(try steps(first) == [-2, 0, 19])
   }
 
   // MARK: - Poses

@@ -66,10 +66,14 @@ struct SnapshotMosaicLayer: Identifiable, @unchecked Sendable {
 }
 
 struct SnapshotPerformanceDiagnostics {
+  enum PlacementCache: Sendable { case bypassed, miss, hit }
+
   struct Layer {
     var id: UUID?
     var maskPreparationDurationSeconds: Double?
     var placement: ShapePlacementCollision.Diagnostics.Summary
+    /// A hit carries the original solver's work counts, even though this snapshot skipped that work.
+    var placementCache: PlacementCache = .bypassed
   }
 
   var baseLayer: Layer

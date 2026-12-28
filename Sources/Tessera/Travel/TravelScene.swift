@@ -42,28 +42,48 @@ public struct TravelScene: Sendable {
 
 /// Reads patterns for `PatternTravel` and remembers every drawing it has seen.
 ///
-/// SwiftUI draws each new drawing on the main thread, one at a time, so touches get through in between. Everything
-/// after
-/// that happens in the background. Keep one reader for as long as people edit.
+/// SwiftUI captures drawings in short turns on the main thread. A handful of workers finish the
+/// recordings and trace their outlines. Keep one reader for as long as people edit.
 @MainActor
 public final class TravelReader {
   private struct Memory {
-    var artwork: TravelArtwork?
+    let artwork: TravelArtwork?
+    let bytes: Int
     var lastUse: Int
   }
 
   /// Beyond this, nobody can follow a single shape, and finding the way takes longer than the change should.
   public static let maximumShapeCount = 1500
 
+  private struct Drawing: Hashable {
+    let source: SnapshotArtworkKey
+    let tint: Color.Resolved?
+    let colorScheme: ColorScheme
+  }
+
   private let capacity: Int
+  private let byteLimit: Int
+  private var retainedBytes = 0
   private var known: [Int: Memory] = [:]
+  // Several variants can paint the same picture. Keep one owner for the artwork, and
+  // at most one reader's worth of shortcuts to proofs we've already checked.
+  private var shortcuts: [Drawing: (proof: Int, lastUse: Int)] = [:]
+  private var captureTime = Duration.zero
+  private var nextCapture = ContinuousClock.now
   private var clock = 0
   /// How many drawings had to be read, rather than remembered.
   private(set) var readingCount = 0
 
-  /// - Parameter capacity: How many drawings to remember.
-  public init(capacity: Int = 160) {
+  /// - Parameter capacity: Maximum number of drawings to remember, within 64 MiB of pictures and outlines.
+  public convenience init(capacity: Int = 160) {
+    self.init(capacity: capacity, byteLimit: 64 * 1024 * 1024)
+  }
+
+  /// Limits recent artwork without changing the current scene or its rendering.
+  /// A drawing larger than the entire budget is read again the next time it appears.
+  public init(capacity: Int, byteLimit: Int) {
     self.capacity = max(1, capacity)
+    self.byteLimit = max(0, byteLimit)
   }
 
   /// Reads `snapshot`, or returns `nil` when its shapes only make sense where they are: joined to neighbors, cut by a
@@ -71,7 +91,7 @@ public final class TravelReader {
   /// when the surrounding task is cancelled.
   public func scene(of snapshot: TesseraSnapshot, colorScheme: ColorScheme = .light) async -> TravelScene? {
     let model = snapshot.renderModel
-    guard !snapshot.hasConnectedArtwork, model.fit == nil, model.mosaics.isEmpty,
+    guard !Task.isCancelled, !snapshot.hasConnectedArtwork, model.fit == nil, model.mosaics.isEmpty,
           model.baseDrawing.placements.count <= Self.maximumShapeCount,
           let (layout, views) = VectorScene.layout(of: snapshot, colorScheme: colorScheme),
           layout.layers
@@ -80,18 +100,30 @@ public final class TravelReader {
 
     var artworks: [Int: TravelArtwork] = [:]
     var isComplete = true
-    await withTaskGroup { group in
-      for motif in Set(layout.layers.flatMap(\.copies).map(\.motif)).sorted() {
-        guard let source = views[motif].map(Source.view) ?? Source(layout.motifs[motif]) else { continue }
+    // Bound the drawings, PDF contexts and paths in flight. Enqueuing the whole scene can
+    // saturate the worker pool long enough to delay the edit that would cancel it.
+    await withTaskGroup(of: (Int, Reading).self) { group in
+      var remaining = Set(layout.layers.flatMap(\.copies).map(\.motif)).sorted().makeIterator()
+      func startNext() {
+        while !Task.isCancelled, let motif = remaining.next() {
+          guard let source = views[motif].map(Source.view) ?? Source(layout.motifs[motif]) else { continue }
 
-        group.addTask { await (motif, self.artwork(of: source, colorScheme: colorScheme)) }
+          _ = group.addTaskUnlessCancelled { await (motif, self.artwork(of: source, colorScheme: colorScheme)) }
+          return
+        }
       }
+
+      for _ in 0..<4 { startNext() }
       for await (motif, reading) in group {
         switch reading {
         case let .drawing(artwork): artworks[motif] = artwork
         case .empty: break
-        case .unreadable: isComplete = false
+        case .unreadable:
+          group.cancelAll()
+          isComplete = false
+          return
         }
+        startNext()
       }
     }
     guard isComplete, !Task.isCancelled else { return nil }
@@ -109,8 +141,8 @@ public final class TravelReader {
   }
 
   /// Views are only touched on the main actor, where the reader lives.
-  private enum Source: @unchecked Sendable {
-    case view(AnyView)
+  private enum Source: Sendable {
+    case view(VectorScene.DeferredView)
     case graphic(VectorGraphic)
 
     init?(_ motif: VectorScene.Motif) {
@@ -120,7 +152,35 @@ public final class TravelReader {
     }
   }
 
+  /// Pay for the time actually spent drawing, including work for other overlapping reads.
+  /// A suspended capture rechecks the deadline because another drawing can get there first.
+  private func beginCapture() async -> ContinuousClock.Instant? {
+    while !Task.isCancelled, nextCapture > .now {
+      try? await Task.sleep(until: nextCapture, clock: .continuous)
+    }
+    return Task.isCancelled ? nil : .now
+  }
+
+  private func endCapture(_ start: ContinuousClock.Instant) {
+    captureTime += start.duration(to: .now)
+    if captureTime >= .milliseconds(3) {
+      nextCapture = .now.advanced(by: .milliseconds(2))
+      captureTime = .zero
+    }
+  }
+
+  private func capture<T: ~Copyable>(
+    _ draw: () -> sending T?, while valid: () -> Bool = { true },
+  ) async -> sending T? {
+    guard let start = await beginCapture() else { return nil }
+
+    defer { endCapture(start) }
+    return valid() ? draw() : nil
+  }
+
   private func artwork(of source: Source, colorScheme: ColorScheme) async -> Reading {
+    guard !Task.isCancelled else { return .unreadable }
+
     switch source {
     case let .view(view): return await artwork(of: view, colorScheme: colorScheme)
     case let .graphic(graphic):
@@ -139,27 +199,70 @@ public final class TravelReader {
     }
   }
 
-  /// A drawing is recognized by its pixels, because clients build new symbols for every edit.
-  private func artwork(of view: AnyView, colorScheme: ColorScheme) async -> Reading {
-    guard !Task.isCancelled else { return .unreadable }
-    guard let size = ArtworkRecorder.measure(view) else { return .empty }
-    guard let proof = ArtworkRecorder.proof(of: view, size: size, colorScheme: colorScheme) else { return .unreadable }
+  private func artwork(of source: VectorScene.DeferredView, colorScheme: ColorScheme) async -> Reading {
+    func drawingKey() -> Drawing? {
+      source.key.map { key in
+        Drawing(
+          source: SnapshotArtworkKey(symbol: source.source, artwork: key()),
+          tint: source.tint,
+          colorScheme: colorScheme,
+        )
+      }
+    }
 
-    let key = await Self.key(for: proof)
+    // Resolving a variant and asking SwiftUI for its size can take an entire turn
+    // even before there are any pixels to record.
+    guard let start = await beginCapture() else { return .unreadable }
+
+    let identity = drawingKey()
+    if let identity, let key = shortcuts[identity]?.proof, let memory = recall(key) {
+      shortcuts[identity]?.lastUse = clock
+      endCapture(start)
+      return memory
+    }
+
+    // A view can read mutable state. Check its inputs again on the same actor turn as each capture.
+    func current() -> Bool { identity == nil || identity == drawingKey() }
+    let view = source.view()
+    let supplied = identity == nil ? nil : source.naturalSize()
+    let fixed = supplied.flatMap { size in
+      size.width.isFinite && size.height.isFinite && size.width > 0 && size.height > 0 ? size : nil
+    }
+    let measured = fixed ?? ArtworkRecorder.measure(view)
+    endCapture(start)
+    guard let size = measured else { return .empty }
+    guard let proof = await capture({
+      ArtworkRecorder.proof(of: view, size: size, colorScheme: colorScheme)
+    }, while: current) else { return .unreadable }
+
+    let key = await Self.key(for: proof, size: size, colorScheme: colorScheme)
+    guard !Task.isCancelled else { return .unreadable }
+
+    defer {
+      if let identity, !Task.isCancelled, known[key] != nil {
+        shortcuts[identity] = (key, clock)
+        if shortcuts.count > capacity, let oldest = shortcuts.min(by: { $0.value.lastUse < $1.value.lastUse }) {
+          shortcuts[oldest.key] = nil
+        }
+      }
+    }
     if let memory = recall(key) { return memory }
 
-    guard !Task.isCancelled else { return .unreadable }
-
-    if let page = ArtworkRecorder.page(of: view, colorScheme: colorScheme),
-       let graphic = await Self.graphic(on: page, matching: proof),
+    if let drawing = await capture({ ArtworkRecorder.drawing(of: view, colorScheme: colorScheme) }, while: current),
+       let graphic = await Self.graphic(finishing: drawing, matching: proof),
        let outlines = await Self.outlines(of: graphic) {
       return remember(outlines.artwork, for: key)
     }
-    return await picture(of: view, colorScheme: colorScheme, for: key)
+    return await picture(of: view, colorScheme: colorScheme, for: key, naturalSize: fixed, while: current)
   }
 
-  private func picture(of view: AnyView, colorScheme: ColorScheme, for key: Int) async -> Reading {
-    guard let picture = ArtworkRecorder.picture(of: view, colorScheme: colorScheme, longestSide: 640) else {
+  private func picture(
+    of view: AnyView, colorScheme: ColorScheme, for key: Int, naturalSize: CGSize? = nil,
+    while valid: () -> Bool = { true },
+  ) async -> Reading {
+    guard let picture = await capture({
+      ArtworkRecorder.picture(of: view, naturalSize: naturalSize, colorScheme: colorScheme, longestSide: 640)
+    }, while: valid) else {
       return .unreadable
     }
 
@@ -175,19 +278,34 @@ public final class TravelReader {
   }
 
   private func remember(_ artwork: TravelArtwork?, for key: Int) -> Reading {
+    guard !Task.isCancelled else { return .unreadable }
+
     clock += 1
     readingCount += 1
-    known[key] = Memory(artwork: artwork, lastUse: clock)
-    if known.count > capacity, let oldest = known.min(by: { $0.value.lastUse < $1.value.lastUse }) {
+    let result = artwork.map(Reading.drawing) ?? .empty
+    let bytes = artwork?.estimatedBytes ?? 0
+    guard bytes <= byteLimit else { return result }
+
+    // Two variants can finish the same proof at once. Charge its storage once.
+    let entry = Memory(artwork: artwork, bytes: bytes, lastUse: clock)
+    let replaced = known.updateValue(entry, forKey: key)
+    retainedBytes += bytes - (replaced?.bytes ?? 0)
+    while known.count > capacity || retainedBytes > byteLimit,
+          let oldest = known.min(by: { $0.value.lastUse < $1.value.lastUse }) {
+      retainedBytes -= oldest.value.bytes
       known[oldest.key] = nil
     }
-    return artwork.map(Reading.drawing) ?? .empty
+    return result
   }
 
   @concurrent
-  private nonisolated static func key(for proof: ArtworkRecorder.Proof) async -> Int {
+  private nonisolated static func key(for proof: ArtworkRecorder.Proof, size: CGSize,
+                                      colorScheme: ColorScheme) async -> Int {
     let image = proof.image
     var hasher = Hasher()
+    hasher.combine(size.width)
+    hasher.combine(size.height)
+    hasher.combine(colorScheme)
     hasher.combine(image.width)
     hasher.combine(image.height)
     hasher.combine(proof.scale)
@@ -199,9 +317,11 @@ public final class TravelReader {
 
   @concurrent
   private nonisolated static func graphic(
-    on page: ArtworkRecorder.Page, matching proof: ArtworkRecorder.Proof,
+    finishing drawing: consuming sending ArtworkRecorder.Drawing, matching proof: ArtworkRecorder.Proof,
   ) async -> VectorGraphic? {
-    ArtworkRecorder.graphic(on: page, matching: proof)
+    guard let page = drawing.finish(), !Task.isCancelled else { return nil }
+
+    return ArtworkRecorder.graphic(on: page, matching: proof)
   }
 
   private struct Outlines: Sendable {
@@ -214,8 +334,12 @@ public final class TravelReader {
   private nonisolated static func outlines(
     of graphic: VectorGraphic,
   ) async -> Outlines? {
+    guard !Task.isCancelled else { return nil }
+
     let (parts, isExact) = TravelOutlines.parts(of: graphic)
-    return isExact ? Outlines(artwork: TravelArtwork(parts)) : nil
+    guard isExact, !Task.isCancelled else { return nil }
+
+    return Outlines(artwork: TravelArtwork(parts))
   }
 
   @concurrent

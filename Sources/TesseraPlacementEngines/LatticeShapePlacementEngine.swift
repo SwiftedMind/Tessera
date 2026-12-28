@@ -126,19 +126,19 @@ package enum LatticeShapePlacementEngine {
       cache[leaf.id] = CollisionMath.polygons(for: leaf.collisionShape)
     }
 
-    // In a star layout every shape fills its spot as well as its outline allows.
-    let outlines = polygonCache.mapValues { polygons in polygons.flatMap(\.points) }
-    let largestSpan = outlines.values.map { outline in
-      let box: CGRect = outline.boundingBox
-      return max(box.width, box.height)
-    }.max() ?? 0
+    let starFits = starLayout?.sizing(
+      for: polygonCache.mapValues { $0.flatMap(\.points) }, cellSize: resolvedGrid.cellSize,
+    ) ?? [:]
     let starShapes: [(symbol: Int, id: UUID)?]?
-    if case let .star(star, _) = configuration.geometry, configuration.symbolOrder == .spots {
+    if let starLayout, configuration.symbolOrder == .spots {
       // A Mix has a shape for every kind of spot too, so its members are assigned one by one.
       let leaves = symbolDescriptors.enumerated().flatMap { index, symbol in
         symbol.renderableLeafDescriptors.map { (symbol: index, id: $0.id) }
       }
-      let assignment = StarLayout.Assignment(outlines: leaves.map { outlines[$0.id] ?? [] }, star: star)
+      let assignment = StarLayout.Assignment(
+        bounds: leaves.map { starFits[$0.id]?.bounds ?? .null },
+        star: starLayout.star,
+      )
       starShapes = assignment.shapes(for: sites.compactMap(\.star)).map { $0.map { leaves[$0] } }
     } else {
       starShapes = nil
@@ -221,18 +221,9 @@ package enum LatticeShapePlacementEngine {
       }
 
       var site = site
-      if let spot = site.star, let starLayout, let outline = outlines[renderSymbol.id] {
-        let box = outline.boundingBox
-        let span = max(box.width, box.height), isWide = box.height < box.width * 0.75
-        if span > 0 {
-          let edge = min(starLayout.edge.width, starLayout.edge.height)
-          let cell = min(resolvedGrid.cellSize.width, resolvedGrid.cellSize.height)
-          // The spot sets the size. A shape that is smaller than the others only stays a little smaller.
-          let family = pow(span / largestSpan, 0.35)
-          site.scaleMultiplier = starLayout.room(for: spot.kind).scale(for: outline, isTurned: isWide)
-            * edge * largestSpan * family / cell
-        }
-        if isWide, spot.kind > 0 { site.baseRotationDegrees += 90 }
+      if let spot = site.star, let fit = starFits[renderSymbol.id] {
+        site.scaleMultiplier = fit.scales[spot.kind]
+        if fit.isWide, spot.kind > 0 { site.baseRotationDegrees += 90 }
       }
 
       let phaseSymbolID = configuration.symbolPhases[renderSymbol.id] == nil
@@ -267,9 +258,12 @@ package enum LatticeShapePlacementEngine {
       )
       let baseSiteRotationRadians = site.baseRotationDegrees * Double.pi / 180 + ruleRotationRadians
 
-      let setKey = SetKey(symbolID: renderSymbol.id, scale: site.scaleMultiplier)
-      let symmetrySet = symmetrySets[setKey] ?? symmetrySets.count
-      symmetrySets[setKey] = symmetrySet
+      var symmetrySet = 0
+      if symmetryCopies.count > 1 {
+        let setKey = SetKey(symbolID: renderSymbol.id, scale: site.scaleMultiplier)
+        symmetrySet = symmetrySets[setKey] ?? symmetrySets.count
+        symmetrySets[setKey] = symmetrySet
+      }
       var placedAnyCopyForSite = false
 
       for (copyIndex, copy) in symmetryCopies.enumerated() {

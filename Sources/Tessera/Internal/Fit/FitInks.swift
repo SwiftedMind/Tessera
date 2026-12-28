@@ -200,7 +200,11 @@ extension VectorGraphic.RGBA {
 
   /// Perceived difference to another color. About 0.02 is just noticeable, and black to white is 1.
   func difference(to other: Self) -> Double {
-    let delta = oklab - other.oklab
+    Self.oklabDifference(oklab, other.oklab)
+  }
+
+  static func oklabDifference(_ first: SIMD3<Double>, _ second: SIMD3<Double>) -> Double {
+    let delta = first - second
     return (delta * delta).sum().squareRoot()
   }
 
@@ -265,7 +269,7 @@ extension VectorGraphic.RGBA {
   }
 
   /// Björn Ottosson's Oklab: lightness, green to red, blue to yellow.
-  private var oklab: SIMD3<Double> {
+  var oklab: SIMD3<Double> {
     func linear(_ value: Double) -> Double {
       value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
     }

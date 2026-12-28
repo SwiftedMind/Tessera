@@ -1,5 +1,6 @@
 // By Dennis Müller
 
+import Accelerate
 import CoreGraphics
 import SwiftUI
 import TesseraCore
@@ -15,11 +16,20 @@ struct FitShape: Sendable {
   /// Any point with ink, close to the middle.
   let core: CGPoint
   /// The shape's main colors and how much of its ink each covers, largest first.
-  let colors: [Share]
+  private(set) var colors: [Share]
   /// How much of the plane the ink covers, in square points.
   let area: CGFloat
   /// From 0 for an outline full of points and deep notches, like a star's, to 1 for a round or smooth one.
   let calm: CGFloat
+
+  /// Only the canvas holds its mask and artwork key after the shared measurement is evicted.
+  private(set) var canvasMeasurement: CanvasMeasurement?
+
+  var forPreview: Self {
+    var copy = self
+    copy.canvasMeasurement = nil
+    return copy
+  }
 
   struct Share: Sendable {
     var color: VectorGraphic.RGBA
@@ -30,26 +40,22 @@ struct FitShape: Sendable {
 extension FitShape {
   /// Owns the memory a `Reader` reads.
   final class Samples: Sendable {
+    let id = UUID()
     let reader: Reader
 
-    /// `coverage` is how much of each sample has ink, from 0 to 1.
-    init(origin: CGPoint, step: CGFloat, columns: Int, rows: Int, coverage: [Float]) {
+    /// `coverage` is how much of each sample has ink, from 0 to 1. Its outer `margin` is all empty.
+    init(origin: CGPoint, step: CGFloat, columns: Int, rows: Int, coverage: [Float], margin: Int = 0) {
       let count = columns * rows
-      let dtValues = UnsafeMutablePointer<Float>.allocate(capacity: count)
       let dtSources = UnsafeMutablePointer<Int32>.allocate(capacity: count)
-      defer {
-        dtValues.deallocate()
-        dtSources.deallocate()
-      }
-      dtValues.initialize(repeating: 1e12, count: count)
-      dtSources.initialize(repeating: -1, count: count)
+      defer { dtSources.deallocate() }
 
       let near = UnsafeMutablePointer<Float>.allocate(capacity: count)
       let edges: [SIMD2<Float>] = coverage.withUnsafeBufferPointer { cov in
         guard let cov = cov.baseAddress else { return [] }
 
-        let edges = Self.edges(cov, columns, rows, dtValues: dtValues, dtSources: dtSources)
-        DistanceTransform.run(values: dtValues, sources: dtSources, columns: columns, rows: rows)
+        var transform = DistanceTransform(columns: columns)
+        let edges = Self.edges(cov, columns, rows, inset: max(1, margin), transform: &transform)
+        transform.fill(dtSources, rows: rows)
         edges.withUnsafeBufferPointer { edges in
           Self.fillNear(near, coverage: cov, sources: dtSources, edges: edges.baseAddress, columns: columns, rows: rows)
         }
@@ -89,14 +95,19 @@ extension FitShape {
     /// Where the edge of the ink runs through each sample, in samples. A sample that is partly covered tells how far
     /// from its center the edge is, which makes distances much finer than the samples.
     private static func edges(
-      _ coverage: UnsafePointer<Float>, _ columns: Int, _ rows: Int,
-      dtValues: UnsafeMutablePointer<Float>, dtSources: UnsafeMutablePointer<Int32>,
+      _ coverage: UnsafePointer<Float>, _ columns: Int, _ rows: Int, inset: Int,
+      transform: inout DistanceTransform,
     ) -> [SIMD2<Float>] {
       var edges: [SIMD2<Float>] = []
       edges.reserveCapacity(max(64, (columns + rows) * 2))
-      for row in 1..<(rows - 1) {
+      // Index the inner scans explicitly. In parallel Debug builds, range iterators spend more
+      // time looking up tuple metadata than measuring the ink.
+      for row in inset..<(rows - inset) {
         let rowStart = row * columns, fy = Float(row)
-        for column in 1..<(columns - 1) {
+        var cursor = inset
+        while cursor < columns - inset {
+          let column = cursor
+          cursor += 1
           let index = rowStart + column
           let ink = coverage[index]
           if ink <= 0 { continue }
@@ -110,19 +121,17 @@ extension FitShape {
             continue
           }
 
-          let corners = SIMD4(
-            coverage[index - columns - 1], coverage[index - columns + 1],
-            coverage[index + columns - 1], coverage[index + columns + 1],
-          )
-          let inward = SIMD2(
-            (right - left) * 1.4142 + corners[1] + corners[3] - corners[0] - corners[2],
-            (below - above) * 1.4142 + corners[2] + corners[3] - corners[0] - corners[1],
-          )
-          let length = (inward * inward).sum().squareRoot()
-          let center = SIMD2(Float(column), fy)
-          dtValues[index] = 0
-          dtSources[index] = Int32(edges.count)
-          edges.append(length > 0.01 ? center + inward / length * (0.5 - ink) : center)
+          let upperLeft = coverage[index - columns - 1], upperRight = coverage[index - columns + 1]
+          let lowerLeft = coverage[index + columns - 1], lowerRight = coverage[index + columns + 1]
+          let dx = (right - left) * 1.4142 + upperRight + lowerRight - upperLeft - lowerLeft
+          let dy = (below - above) * 1.4142 + lowerLeft + lowerRight - upperLeft - upperRight
+          let length = (dx * dx + dy * dy).squareRoot()
+          transform.mark(column: column, row: row, edge: Int32(edges.count))
+          if length > 0.01 {
+            edges.append(SIMD2(Float(column) + dx / length * (0.5 - ink), fy + dy / length * (0.5 - ink)))
+          } else {
+            edges.append(SIMD2(Float(column), fy))
+          }
         }
       }
       return edges
@@ -134,35 +143,48 @@ extension FitShape {
     ) {
       @inline(__always)
       func consider(
-        _ edge: Int32, _ skip: Int32, _ point: SIMD2<Float>,
+        _ edge: Int32, _ point: SIMD2<Float>,
         _ edges: UnsafePointer<SIMD2<Float>>, _ shortest: inout Float,
       ) {
-        guard edge != skip, edge >= 0 else { return }
+        guard edge >= 0 else { return }
 
-        let offset = edges[Int(edge)] - point
-        shortest = min(shortest, (offset * offset).sum())
+        let ink = edges[Int(edge)]
+        let dx = ink.x - point.x, dy = ink.y - point.y
+        let squared = dx * dx + dy * dy
+        if squared < shortest { shortest = squared }
       }
       for row in 0..<rows {
         let rowStart = row * columns, fy = Float(row)
-        for column in 0..<columns {
+        var column = 0
+        while column < columns {
           let index = rowStart + column
           // The closest sample on the edge isn't always the one with the closest edge, but a neighbor knows better.
           var shortest = Float.infinity
           if let edges {
             let point = SIMD2(Float(column), fy), e0 = sources[index]
-            consider(e0, -1, point, edges, &shortest)
-            if column > 0 { consider(sources[index - 1], e0, point, edges, &shortest) }
-            if column + 1 < columns { consider(sources[index + 1], e0, point, edges, &shortest) }
-            if row > 0 { consider(sources[index - columns], e0, point, edges, &shortest) }
-            if row + 1 < rows { consider(sources[index + columns], e0, point, edges, &shortest) }
+            consider(e0, point, edges, &shortest)
+            if column > 0, sources[index - 1] != e0 {
+              consider(sources[index - 1], point, edges, &shortest)
+            }
+            if column + 1 < columns, sources[index + 1] != e0 {
+              consider(sources[index + 1], point, edges, &shortest)
+            }
+            if row > 0, sources[index - columns] != e0 {
+              consider(sources[index - columns], point, edges, &shortest)
+            }
+            if row + 1 < rows, sources[index + columns] != e0 {
+              consider(sources[index + columns], point, edges, &shortest)
+            }
           }
           let distance = shortest.squareRoot()
           near.advanced(by: index).initialize(to: coverage[index] >= 0.5 ? -distance : distance)
+          column += 1
         }
       }
     }
 
-    /// Every row and column of far points shares half of its squared distances.
+    /// Fill a square at once when the same edge wins throughout. Along a boundary, split it into four
+    /// smaller squares until the remaining cells are cheaper to check directly.
     private static func fillFar(
       _ far: UnsafeMutablePointer<SIMD2<Float>>, side: Int, origin: SIMD2<Float>, step: Float, visible: [SIMD2<Float>],
     ) {
@@ -172,52 +194,104 @@ extension FitShape {
         return
       }
 
-      let chunks = (count + 7) / 8, stride = chunks * 8
-      withUnsafeTemporaryAllocation(of: SIMD8<Float>.self, capacity: side * chunks * 2) { scratch in
-        visible.withUnsafeBufferPointer { visible in
-          guard let vecBase = scratch.baseAddress, let visible = visible.baseAddress else { return }
+      // The grid spans eight shape widths. Cover rounding of both squared distances at a corner
+      // and again at an interior sample. Keep close calls for the exact comparison below.
+      let length = vDSP_Length(count)
+      let span = step * Float(side)
+      let error = span * span * (32 * Float.ulpOfOne)
+      withUnsafeTemporaryAllocation(of: Float.self, capacity: count * (side * 2 + 2)) { storage in
+        let across = storage.baseAddress!, down = across + side * count
+        let x = down + side * count, y = x + count
+        for index in visible.indices {
+          x[index] = visible[index].x
+          y[index] = visible[index].y
+        }
+        // Every point in a row or column shares half of its squared distances.
+        for at in 0..<side {
+          let dx = across + at * count, dy = down + at * count
+          var offsetX = -origin.x - step * Float(at), offsetY = -origin.y - step * Float(at)
+          vDSP_vsadd(x, 1, &offsetX, dx, 1, length)
+          vDSP_vsq(dx, 1, dx, 1, length)
+          vDSP_vsadd(y, 1, &offsetY, dy, 1, length)
+          vDSP_vsq(dy, 1, dy, 1, length)
+        }
 
-          let acrossVec = vecBase, downVec = vecBase + side * chunks
-          vecBase.withMemoryRebound(to: Float.self, capacity: side * stride * 2) { floats in
-            let across = floats, down = floats + side * stride
-            for i in 0..<side {
-              let xOff = -origin.x - step * Float(i), yOff = -origin.y - step * Float(i), row = i * stride
-              for k in 0..<count {
-                let dx = visible[k].x + xOff, dy = visible[k].y + yOff
-                across[row + k] = dx * dx
-                down[row + k] = dy * dy
-              }
-              for k in count..<stride {
-                across[row + k] = .infinity
-                down[row + k] = .infinity
-              }
-            }
-          }
-          let laneOffset = SIMD8<Int32>(0, 1, 2, 3, 4, 5, 6, 7), laneStep = SIMD8<Int32>(repeating: 8)
-          for row in 0..<side {
-            let downRow = downVec + row * chunks, farRow = far.advanced(by: row * side)
-            for column in 0..<side {
-              let acrossCol = acrossVec + column * chunks
-              var best = SIMD8<Float>(repeating: .infinity), bestIndex = SIMD8<Int32>(repeating: 0)
-              var indices = laneOffset
-              for chunk in 0..<chunks {
-                let sum = acrossCol[chunk] + downRow[chunk]
-                let closer = sum .< best
-                best.replace(with: sum, where: closer)
-                bestIndex.replace(with: indices, where: closer)
-                indices &+= laneStep
-              }
-              var chosen = best[0], chosenIndex = bestIndex[0]
-              for lane in 1..<8 {
-                let value = best[lane], index = bestIndex[lane]
-                if value < chosen || (value == chosen && index < chosenIndex) {
-                  chosen = value
-                  chosenIndex = index
+        // Halve even squares down to the first odd size (96 → 3). Siblings reuse the same scratch space.
+        let levels = side.trailingZeroBitCount + 1
+        withUnsafeTemporaryAllocation(of: Int.self, capacity: count * levels) { scratch in
+          let first = scratch.baseAddress!
+          for index in 0..<count { first[index] = index }
+
+          func fill(_ left: Int, _ top: Int, _ width: Int, _ candidates: UnsafeMutablePointer<Int>, _ remaining: Int) {
+            /// The candidates stay in edge order, so the first still wins ties.
+            @inline(__always)
+            func nearest(_ dx: UnsafePointer<Float>, _ dy: UnsafePointer<Float>) -> Int {
+              var winner = candidates[0]
+              var best = dx[winner] + dy[winner]
+              var index = 1
+              while index < remaining {
+                let edge = candidates[index], squared = dx[edge] + dy[edge]
+                if squared < best {
+                  winner = edge
+                  best = squared
                 }
+                index += 1
               }
-              farRow.advanced(by: column).initialize(to: visible[Int(chosenIndex)])
+              return winner
             }
+
+            let right = left + width, bottom = top + width
+            if !width.isMultiple(of: 2) {
+              var row = top
+              while row < bottom {
+                let dy = down + row * count
+                let base = far + row * side
+                var column = left
+                while column < right {
+                  let winner = nearest(across + column * count, dy)
+                  (base + column).initialize(to: visible[winner])
+                  column += 1
+                }
+                row += 1
+              }
+              return
+            }
+
+            let half = width / 2
+            let winner = nearest(across + (left + half) * count, down + (top + half) * count)
+            // The difference between squared distances is linear in x and y. Each edge has one
+            // most favorable corner relative to the center winner. If it loses even there, it loses
+            // everywhere in this square.
+            let x0 = across + left * count, x1 = across + (right - 1) * count
+            let y0 = down + top * count, y1 = down + (bottom - 1) * count
+            let active = candidates + remaining
+            var found = 0, index = 0
+            while index < remaining {
+              let edge = candidates[index]
+              let dx = x[edge] < x[winner] ? x0 : x1
+              let dy = y[edge] < y[winner] ? y0 : y1
+              if dx[edge] + dy[edge] - (dx[winner] + dy[winner]) <= error {
+                active[found] = edge
+                found += 1
+              }
+              index += 1
+            }
+            if found == 1 {
+              var row = top
+              let point = visible[winner]
+              while row < bottom {
+                (far + row * side + left).initialize(repeating: point, count: width)
+                row += 1
+              }
+              return
+            }
+
+            fill(left, top, half, active, found)
+            fill(left + half, top, half, active, found)
+            fill(left, top + half, half, active, found)
+            fill(left + half, top + half, half, active, found)
           }
+          fill(0, 0, side, first, count)
         }
       }
     }
@@ -282,6 +356,14 @@ extension FitShape {
 extension FitShape {
   /// Shapes are measured with about this many samples along their longer side.
   static let resolution: CGFloat = 112
+  static let pictureSide = resolution * 1.3
+
+  var sampleBytes: Int {
+    let reader = samples.reader
+    return reader.columns * reader.rows * MemoryLayout<Float>.stride
+      + Reader.farSide * Reader.farSide * MemoryLayout<SIMD2<Float>>.stride
+  }
+
   private static let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB)
 
   init?(_ graphic: VectorGraphic) {
@@ -294,17 +376,96 @@ extension FitShape {
   }
 
   /// Measures a picture of a view `size` points large.
-  init?(_ image: CGImage, size: CGSize) {
+  init?(_ image: CGImage, size: CGSize, candidate: Candidate? = nil) {
     let area = CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height)
-    self.init(area: area, step: size.width / CGFloat(image.width)) { context in
+    self.init(area: area, step: size.width / CGFloat(image.width), candidate: candidate) { context in
       context.scaleBy(x: 1, y: -1)
       context.draw(image, in: area)
     }
   }
 
+  /// A view builder can keep its identity while any of its pixels change. The exact alpha
+  /// samples, dimensions and drawing rect determine every distance and outline measurement.
+  fileprivate struct Silhouette: Hashable, Sendable {
+    let area: CGRect
+    let width: Int
+    let height: Int
+    let alpha: Data
+
+    func hash(into hasher: inout Hasher) {
+      hasher.combine(area.minX)
+      hasher.combine(area.minY)
+      hasher.combine(area.width)
+      hasher.combine(area.height)
+      hasher.combine(width)
+      hasher.combine(height)
+      // Most shapes start with the same transparent rows. Include the interior too.
+      alpha.withUnsafeBytes { hasher.combine(bytes: $0) }
+    }
+  }
+
+  private struct Measurement: Sendable {
+    let mask: Silhouette
+    let pixels: [UInt8]
+    let shape: FitShape
+  }
+
+  /// A canvas can outlive the preview cache. Reuse its detached measurement by exact artwork key,
+  /// or just its grid when the mask still matches after a color change.
+  final class CanvasMeasurement: Sendable {
+    fileprivate let mask: Silhouette
+    let shape: FitShape
+    let artwork: any Hashable & Sendable
+
+    fileprivate init(_ shape: FitShape, mask: Silhouette, artwork: any Hashable & Sendable) {
+      self.mask = mask
+      self.shape = shape.forPreview
+      self.artwork = artwork
+    }
+
+    /// Keep a link only on the returned canvas shape. The measurement itself owns a detached copy.
+    func carriedForward(within budget: inout CanvasBudget) -> FitShape {
+      var measured = shape
+      if budget.reserve(bytes: mask.alpha.count) { measured.canvasMeasurement = self }
+      return measured
+    }
+  }
+
+  struct Candidate: Sendable {
+    weak var canvas: CanvasMeasurement?
+    var refresh: (any Hashable & Sendable)?
+  }
+
+  private static let measurements = GeometryCache<Silhouette, Measurement>(bytes: 16 * 1024 * 1024, count: 64)
+
+  private static func dimensions(_ size: CGSize, step: CGFloat) -> (Int, Int) {
+    (max(2, Int((size.width / step).rounded())), max(2, Int((size.height / step).rounded())))
+  }
+
+  /// A small or narrow picture needs less space than a square. Keep the same total
+  /// number of alpha bytes as 128 full squares and limit the number of artwork keys.
+  struct CanvasBudget {
+    private static let side = Int(FitShape.pictureSide.rounded(.up))
+    private var remainingBytes = 128 * side * side
+    private var remainingKeys = 256
+
+    mutating func reserve(_ image: CGImage, size: CGSize) -> Bool {
+      let (width, height) = FitShape.dimensions(size, step: size.width / CGFloat(image.width))
+      return reserve(bytes: width * height)
+    }
+
+    fileprivate mutating func reserve(bytes: Int) -> Bool {
+      guard remainingKeys > 0, bytes <= remainingBytes else { return false }
+
+      remainingBytes -= bytes
+      remainingKeys -= 1
+      return true
+    }
+  }
+
   /// Samples whatever `draw` paints into `area`, a rectangle around the shape's center.
-  private init?(area: CGRect, step target: CGFloat, draw: (CGContext) -> Void) {
-    let width = max(2, Int((area.width / target).rounded())), height = max(2, Int((area.height / target).rounded()))
+  private init?(area: CGRect, step target: CGFloat, candidate: Candidate? = nil, draw: (CGContext) -> Void) {
+    let (width, height) = Self.dimensions(area.size, step: target)
     var pixels = [UInt8](repeating: 0, count: width * height * 4)
     pixels.withUnsafeMutableBytes { buffer in
       guard let space = Self.sRGBColorSpace,
@@ -318,76 +479,124 @@ extension FitShape {
       context.translateBy(x: -area.minX, y: -area.minY)
       draw(context)
     }
-    // Faint artwork counts in full, but the soft end of a shadow or blur doesn't.
-    var strongest: UInt8 = 0
-    for index in stride(from: 3, to: pixels.count, by: 4) where pixels[index] > strongest { strongest = pixels[index] }
-    guard strongest > 8 else { return nil }
+    var alpha = Data(count: width * height)
+    let result = pixels.withUnsafeMutableBytes { source in
+      alpha.withUnsafeMutableBytes { destination in
+        let image = vImage_Buffer(
+          data: source.baseAddress,
+          height: UInt(height),
+          width: UInt(width),
+          rowBytes: 4 * width,
+        )
+        let plane = vImage_Buffer(
+          data: destination.baseAddress,
+          height: UInt(height),
+          width: UInt(width),
+          rowBytes: width,
+        )
+        return vImageExtractChannel_ARGB8888([image], [plane], 3, vImage_Flags(kvImageDoNotTile))
+      }
+    }
+    guard result == kvImageNoError else { return nil }
 
+    let key = Silhouette(area: area, width: width, height: height, alpha: alpha)
     let margin = Int((CGFloat(max(width, height)) * 0.4).rounded(.up))
     let columns = width + margin * 2, rows = height + margin * 2
-    var coverage = [Float](repeating: 0, count: columns * rows)
-    let peak = Float(strongest)
-    pixels.withUnsafeBufferPointer { px in
-      coverage.withUnsafeMutableBufferPointer { cov in
-        guard let px = px.baseAddress, let cov = cov.baseAddress else { return }
+    let refresh = candidate?.refresh
+    let previous = Self.measurements[key]
+    // Variants can have identical masks. Keep this variant's grid identity even if a different
+    // measurement has since won the shared cache. The bounds and every alpha byte must still match.
+    if let existing = candidate?.canvas, existing.shape.samples !== previous?.shape.samples, existing.mask == key {
+      let inks: [Share] = if let previous, previous.pixels == pixels {
+        previous.shape.colors
+      } else {
+        Self.mainColors(in: pixels)
+      }
+      self = existing.shape
+      colors = inks
+      if let refresh { canvasMeasurement = CanvasMeasurement(self, mask: existing.mask, artwork: refresh) }
+      return
+    }
 
-        for y in 0..<height {
-          let covRow = (y + margin) * columns + margin, pxRow = y * width * 4
-          for x in 0..<width where px[pxRow + x * 4 + 3] > 0 {
-            cov[covRow + x] = Float(px[pxRow + x * 4 + 3]) / peak
+    if let previous {
+      self = previous.shape
+      if previous.pixels == pixels {
+        if let refresh { canvasMeasurement = CanvasMeasurement(self, mask: previous.mask, artwork: refresh) }
+        return
+      }
+      colors = Self.mainColors(in: pixels)
+    } else {
+      // Faint artwork counts in full, but the soft end of a shadow or blur doesn't.
+      let peak = alpha.withUnsafeBytes { Float($0.max() ?? 0) }
+      guard peak > 8 else { return nil }
+
+      let step = area.width / CGFloat(width)
+      let origin = CGPoint(x: area.minX + (0.5 - CGFloat(margin)) * step,
+                           y: area.minY + (0.5 - CGFloat(margin)) * step)
+      var coverage = [Float](repeating: 0, count: columns * rows)
+      var radius: CGFloat = 0, inked = 0
+      var core = CGPoint.zero, closest = CGFloat.infinity
+      alpha.withUnsafeBytes { bytes in
+        coverage.withUnsafeMutableBufferPointer { cov in
+          guard let mask = bytes.bindMemory(to: UInt8.self).baseAddress, let cov = cov.baseAddress else { return }
+
+          for y in 0..<height {
+            let row = (y + margin) * columns + margin
+            let pointY = origin.y + CGFloat(y + margin) * step
+            let pixels = mask + y * width
+            var cursor = 0
+            while cursor < width {
+              let x = cursor
+              cursor += 1
+              guard pixels[x] > 0 else { continue }
+
+              let value = Float(pixels[x]) / peak
+              cov[row + x] = value
+              guard value >= 0.5 else { continue }
+
+              let point = CGPoint(x: origin.x + CGFloat(x + margin) * step, y: pointY)
+              let reach = hypot(point.x, point.y)
+              radius = max(radius, reach + step)
+              inked += 1
+              if reach < closest { (closest, core) = (reach, point) }
+            }
           }
         }
       }
+      guard columns > 4, rows > 4, closest < .infinity else { return nil }
+
+      self.init(
+        samples: Samples(origin: origin, step: step, columns: columns, rows: rows, coverage: coverage, margin: margin),
+        radius: radius, core: core, colors: Self.mainColors(in: pixels),
+        area: CGFloat(inked) * step * step,
+        calm: min(1, max(0, (Self.solidity(coverage, columns, rows, margin) - 0.6) / 0.25)),
+      )
     }
 
-    let step = area.width / CGFloat(width)
-    self.init(
-      coverage: coverage, columns: columns, rows: rows, step: step,
-      origin: CGPoint(x: area.minX + (0.5 - CGFloat(margin)) * step, y: area.minY + (0.5 - CGFloat(margin)) * step),
-      colors: Self.mainColors(in: pixels),
-    )
-  }
-
-  private init?(coverage: [Float], columns: Int, rows: Int, step: CGFloat, origin: CGPoint, colors: [Share]) {
-    guard columns > 4, rows > 4, coverage.contains(where: { $0 >= 0.5 }) else { return nil }
-
-    samples = Samples(origin: origin, step: step, columns: columns, rows: rows, coverage: coverage)
-
-    var radius: CGFloat = 0, inked = 0
-    var core = CGPoint.zero, closest = CGFloat.infinity
-    for row in 0..<rows {
-      let rowStart = row * columns, pointY = origin.y + CGFloat(row) * step
-      for column in 0..<columns where coverage[rowStart + column] >= 0.5 {
-        let point = CGPoint(x: origin.x + CGFloat(column) * step, y: pointY)
-        let reach = hypot(point.x, point.y)
-        radius = max(radius, reach + step)
-        inked += 1
-        if reach < closest { (closest, core) = (reach, point) }
-      }
-    }
-    guard closest < .infinity else { return nil }
-
-    self.radius = radius
-    self.core = core
-    self.colors = colors
-    area = CGFloat(inked) * step * step
-    calm = min(1, max(0, (Self.solidity(coverage, columns, rows) - 0.6) / 0.25))
+    let mask = previous?.mask ?? key
+    Self.measurements.store(Measurement(mask: mask, pixels: pixels, shape: self), for: mask,
+                            bytes: sampleBytes + alpha.count + pixels.count)
+    if let refresh { canvasMeasurement = CanvasMeasurement(self, mask: mask, artwork: refresh) }
   }
 
   /// How much of the smallest shape without notches around the ink it fills. Holes count as filled.
-  private static func solidity(_ coverage: [Float], _ columns: Int, _ rows: Int) -> CGFloat {
+  private static func solidity(_ coverage: [Float], _ columns: Int, _ rows: Int, _ margin: Int) -> CGFloat {
+    // All the padding is empty. A single ring around the picture connects the whole outside.
+    let inset = max(0, margin - 1)
+    let width = columns - 2 * inset, height = rows - 2 * inset
+    let first = inset * columns + inset
     let count = coverage.count
     let (filled, ends): (Int, [(left: CGPoint, right: CGPoint)]) = coverage.withUnsafeBufferPointer { cov in
       withUnsafeTemporaryAllocation(of: UInt8.self, capacity: count) { isOutside in
-        withUnsafeTemporaryAllocation(of: Int32.self, capacity: count) { stack in
+        withUnsafeTemporaryAllocation(of: Int32.self, capacity: width * height) { stack in
           guard let cov = cov.baseAddress, let outside = isOutside.baseAddress, let stack = stack.baseAddress else {
             return (0, [])
           }
 
           outside.initialize(repeating: 0, count: count)
           // Whatever the empty edge of the grid connects to is outside.
-          outside[0] = 1
-          stack[0] = 0
+          outside[first] = 1
+          stack[0] = Int32(first)
           var top = 1
           @inline(__always)
           func visit(_ next: Int, _ top: inout Int) {
@@ -400,20 +609,24 @@ extension FitShape {
           while top > 0 {
             top -= 1
             let index = Int(stack[top]), column = index % columns
-            if column > 0 { visit(index - 1, &top) }
-            if column + 1 < columns { visit(index + 1, &top) }
-            if index >= columns { visit(index - columns, &top) }
-            if index + columns < count { visit(index + columns, &top) }
+            if column > inset { visit(index - 1, &top) }
+            if column + 1 < columns - inset { visit(index + 1, &top) }
+            if index >= (inset + 1) * columns { visit(index - columns, &top) }
+            if index + columns < (rows - inset) * columns { visit(index + columns, &top) }
           }
           // The ends of every row, in order, are all a hull needs.
           var filled = 0, ends: [(left: CGPoint, right: CGPoint)] = []
-          for row in 0..<rows {
+          for row in inset..<(rows - inset) {
             let rowStart = row * columns
             var left = -1, right = -1, rowFilled = 0
-            for column in 0..<columns where outside[rowStart + column] == 0 {
-              if left < 0 { left = column }
-              right = column
-              rowFilled += 1
+            var column = inset
+            while column < columns - inset {
+              if outside[rowStart + column] == 0 {
+                if left < 0 { left = column }
+                right = column
+                rowFilled += 1
+              }
+              column += 1
             }
             guard rowFilled > 0 else { continue }
 
@@ -454,7 +667,12 @@ extension FitShape {
         table.initialize(repeating: -1, count: 4096)
         var groups: [Group] = [], overflow: [Int: Int] = [:], total = 0.0
         groups.reserveCapacity(64)
-        for index in stride(from: 0, to: px.count, by: 4) where base[index + 3] > 127 {
+        var cursor = 0
+        while cursor < px.count {
+          let index = cursor
+          cursor += 4
+          guard base[index + 3] > 127 else { continue }
+
           let alpha = Double(base[index + 3])
           let red = Double(base[index]) / alpha, green = Double(base[index + 1]) / alpha
           let blue = Double(base[index + 2]) / alpha
@@ -484,16 +702,22 @@ extension FitShape {
         return (groups, total)
       }
     }
-    groups.sort { ($0.count, $0.key) > ($1.count, $1.key) }
+    groups.sort { $0.count == $1.count ? $0.key > $1.key : $0.count > $1.count }
     var shares: [Share] = []
+    var palette: [SIMD3<Double>] = []
     for group in groups {
       let color = VectorGraphic.RGBA(
         red: min(1, group.red / group.count), green: min(1, group.green / group.count),
         blue: min(1, group.blue / group.count),
       )
-      if let similar = shares.firstIndex(where: { $0.color.difference(to: color) < 0.07 }) {
+      if groups.count == 1 { return [Share(color: color, amount: 1)] }
+
+      // Each candidate is compared with up to 24 fixed colors. Convert each to Oklab just once.
+      let lab = color.oklab
+      if let similar = palette.firstIndex(where: { VectorGraphic.RGBA.oklabDifference($0, lab) < 0.07 }) {
         shares[similar].amount += group.count / total
       } else if shares.count < 24 {
+        palette.append(lab)
         shares.append(Share(color: color, amount: group.count / total))
       }
     }
@@ -502,79 +726,87 @@ extension FitShape {
 }
 
 /// Finds the closest marked sample to every sample (Felzenszwalb and Huttenlocher).
-private enum DistanceTransform {
-  static func run(values: UnsafeMutablePointer<Float>, sources: UnsafeMutablePointer<Int32>, columns: Int, rows: Int) {
-    let longest = max(columns, rows)
-    withUnsafeTemporaryAllocation(of: Float.self, capacity: longest * 3 + 1) { floats in
-      withUnsafeTemporaryAllocation(of: Int32.self, capacity: longest) { origins in
-        withUnsafeTemporaryAllocation(of: Int.self, capacity: longest) { hull in
-          guard let line = floats.baseAddress, let origins = origins.baseAddress, let hull = hull.baseAddress else {
-            return
-          }
-
-          let shifted = line + longest, limits = line + longest * 2
-          for column in 0..<columns {
-            sweep(
-              values: values, sources: sources, count: rows, start: column, stride: columns,
-              line: line, shifted: shifted, origins: origins, hull: hull, limits: limits,
-            )
-          }
-          for row in 0..<rows {
-            sweep(
-              values: values, sources: sources, count: columns, start: row * columns, stride: 1,
-              line: line, shifted: shifted, origins: origins, hull: hull, limits: limits,
-            )
-          }
-        }
-      }
-    }
+private struct DistanceTransform {
+  private struct Mark {
+    let row: Int32
+    let edge: Int32
   }
 
-  private static func sweep(
-    values: UnsafeMutablePointer<Float>, sources: UnsafeMutablePointer<Int32>,
-    count: Int, start: Int, stride: Int,
-    line: UnsafeMutablePointer<Float>, shifted: UnsafeMutablePointer<Float>,
-    origins: UnsafeMutablePointer<Int32>, hull: UnsafeMutablePointer<Int>, limits: UnsafeMutablePointer<Float>,
-  ) {
-    var offset = start, hasSeed = false
-    for index in 0..<count {
-      let value = values[offset]
-      if value < 1e12 { hasSeed = true }
-      line[index] = value
-      shifted[index] = value + Float(index * index)
-      origins[index] = sources[offset]
-      offset += stride
-    }
-    guard hasSeed else { return }
+  private struct Parabola {
+    let column: Int
+    let edge: Int32
+    let height: Float
+    let start: Float
+  }
 
-    var top = 0
-    hull[0] = 0
-    limits[0] = -.infinity
-    limits[1] = .infinity
-    for index in 1..<count {
-      let current = shifted[index]
-      var crossing: Float = 0
-      while true {
-        let other = hull[top]
-        crossing = (current - shifted[other]) / Float(2 * (index - other))
-        if crossing <= limits[top], top > 0 { top -= 1 } else { break }
-      }
-      if crossing <= limits[top] { hull[top] = index } else {
-        top += 1
-        hull[top] = index
-        limits[top] = crossing
-      }
-      limits[top + 1] = .infinity
+  private var marks: [[Mark]]
+
+  init(columns: Int) { marks = Array(repeating: [], count: columns) }
+
+  mutating func mark(column: Int, row: Int, edge: Int32) {
+    marks[column].append(Mark(row: Int32(row), edge: edge))
+  }
+
+  /// Each column's marks are already in raster order. Cache the nearest until we pass
+  /// the midpoint to the next mark. An exact tie stays with the first.
+  func fill(_ sources: UnsafeMutablePointer<Int32>, rows: Int) {
+    struct Active {
+      let column: Int, next: Int, until: Int
+      let nearest: Mark
     }
-    top = 0
-    offset = start
-    for index in 0..<count {
-      let floatIndex = Float(index)
-      while limits[top + 1] < floatIndex { top += 1 }
-      let other = hull[top], delta = Float(index - other)
-      values[offset] = delta * delta + line[other]
-      sources[offset] = origins[other]
-      offset += stride
+    func source(_ column: Int, _ index: Int) -> Active {
+      let seeds = marks[column], next = index + 1
+      let mark = seeds[index]
+      let until = next < seeds.count ? (Int(mark.row) + Int(seeds[next].row)) / 2 : rows
+      return Active(column: column, next: next, until: until, nearest: mark)
+    }
+    let columns = marks.count
+    var active = marks.indices.compactMap { marks[$0].isEmpty ? nil : source($0, 0) }
+    guard !active.isEmpty else {
+      sources.initialize(repeating: -1, count: columns * rows)
+      return
+    }
+
+    withUnsafeTemporaryAllocation(of: Parabola.self, capacity: active.count) { buffer in
+      let hull = buffer.baseAddress!
+      for row in 0..<rows {
+        var count = 0
+        var current = 0
+        while current < active.count {
+          var seed = active[current]
+          let column = seed.column
+          if row > seed.until {
+            seed = source(column, seed.next)
+            active[current] = seed
+          }
+          current += 1
+          let mark = seed.nearest, delta = Float(row - Int(mark.row))
+          let height = delta * delta + Float(column * column)
+          // The lower envelope contains only the marks which are closest somewhere on this row.
+          var crossing: Float = -.infinity
+          while count > 0 {
+            let previous = hull[count - 1]
+            crossing = (height - previous.height) / Float(2 * (column - previous.column))
+            if crossing > previous.start { break }
+            count -= 1
+          }
+          hull[count] = Parabola(column: column, edge: mark.edge, height: height, start: crossing)
+          count += 1
+        }
+
+        // A sample on a crossing keeps the earlier mark.
+        var first = 0
+        let target = sources + row * columns
+        var index = 0
+        while index < count {
+          let end = index + 1 == count ? columns : min(columns, Int(hull[index + 1].start.rounded(.down)) + 1)
+          if end > first {
+            (target + first).initialize(repeating: hull[index].edge, count: end - first)
+            first = end
+          }
+          index += 1
+        }
+      }
     }
   }
 }
