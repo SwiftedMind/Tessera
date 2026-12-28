@@ -74,42 +74,17 @@ package struct MultiCellSpatialGrid {
     position: CGPoint,
     paddedRadius: CGFloat,
   ) {
-    if visitStamp.count <= colliderIndex {
+    if visitStamp.count == colliderIndex {
+      visitStamp.append(0)
+    } else if visitStamp.count < colliderIndex {
       visitStamp.append(contentsOf: repeatElement(0, count: colliderIndex - visitStamp.count + 1))
     }
 
-    let radius = max(paddedRadius, 0)
-    let minCol = Int(floor((position.x - radius) * inverseCellWidth))
-    let maxCol = Int(floor((position.x + radius) * inverseCellWidth))
-    let minRow = Int(floor((position.y - radius) * inverseCellHeight))
-    let maxRow = Int(floor((position.y + radius) * inverseCellHeight))
-
     let colliderID = Int32(colliderIndex)
-
-    switch edgeBehavior {
-    case .finite:
-      let clampedMinCol = max(0, min(columnCount - 1, minCol))
-      let clampedMaxCol = max(0, min(columnCount - 1, maxCol))
-      let clampedMinRow = max(0, min(rowCount - 1, minRow))
-      let clampedMaxRow = max(0, min(rowCount - 1, maxRow))
-      for row in clampedMinRow...clampedMaxRow {
-        let rowOffset = row * columnCount
-        for col in clampedMinCol...clampedMaxCol {
-          appendEntry(colliderID: colliderID, cellIndex: rowOffset + col)
-        }
-      }
-
-    case .seamlessWrapping:
-      let colSpan = min(maxCol - minCol + 1, columnCount)
-      let rowSpan = min(maxRow - minRow + 1, rowCount)
-      for rowStep in 0..<rowSpan {
-        let row = ShapePlacementWrapping.wrappedIndex(minRow + rowStep, modulus: rowCount)
-        let rowOffset = row * columnCount
-        for colStep in 0..<colSpan {
-          let col = ShapePlacementWrapping.wrappedIndex(minCol + colStep, modulus: columnCount)
-          appendEntry(colliderID: colliderID, cellIndex: rowOffset + col)
-        }
-      }
+    let cells = cells(around: position, radius: paddedRadius)
+    cells.visit { index in
+      appendEntry(colliderID: colliderID, cellIndex: index)
+      return true
     }
   }
 
@@ -128,158 +103,108 @@ package struct MultiCellSpatialGrid {
     minimumSurfaceGap: inout CGFloat,
     diagnostics: ShapePlacementCollision.Diagnostics?,
   ) -> Bool {
-    currentStamp &+= 1
-    if currentStamp == 0 {
-      for idx in visitStamp.indices {
-        visitStamp[idx] = 0
-      }
-      currentStamp = 1
-    }
-    let stamp = currentStamp
-
-    let position = candidate.transformBasis.position
-    let radius = max(queryRadius, 0)
-    let minCol = Int(floor((position.x - radius) * inverseCellWidth))
-    let maxCol = Int(floor((position.x + radius) * inverseCellWidth))
-    let minRow = Int(floor((position.y - radius) * inverseCellHeight))
-    let maxRow = Int(floor((position.y + radius) * inverseCellHeight))
-
+    let behavior = edgeBehavior
     let minimumTileHalfDimension = min(tileSize.width, tileSize.height) * 0.5
     let candidateAbsRadius = abs(candidate.boundingRadius)
-    let preparedCandidate = ShapePlacementCollision.PreparedCandidate(candidate: candidate)
-
-    switch edgeBehavior {
-    case .finite:
-      let clampedMinCol = max(0, min(columnCount - 1, minCol))
-      let clampedMaxCol = max(0, min(columnCount - 1, maxCol))
-      let clampedMinRow = max(0, min(rowCount - 1, minRow))
-      let clampedMaxRow = max(0, min(rowCount - 1, maxRow))
-      for row in clampedMinRow...clampedMaxRow {
-        let rowOffset = row * columnCount
-        for col in clampedMinCol...clampedMaxCol {
-          var entry = cellHead[rowOffset + col]
-          while entry >= 0 {
-            let colliderIndex = Int(entryColliderIndex[Int(entry)])
-            if visitStamp[colliderIndex] != stamp {
-              visitStamp[colliderIndex] = stamp
-              if ShapePlacementCollision.checkPreparedCandidate(
-                preparedCandidate,
-                candidateAbsBoundingRadius: candidateAbsRadius,
-                against: allColliders[colliderIndex],
-                tileSize: tileSize,
-                minimumTileHalfDimension: minimumTileHalfDimension,
-                edgeBehavior: edgeBehavior,
-                wrapOffsets: wrapOffsets,
-                trackMinimumSurfaceGap: trackMinimumSurfaceGap,
-                minimumSurfaceGap: &minimumSurfaceGap,
-                diagnostics: diagnostics,
-              ) == false {
-                return false
-              }
-            }
-            entry = entryNext[Int(entry)]
-          }
-        }
-      }
-
-    case .seamlessWrapping:
-      let colSpan = min(maxCol - minCol + 1, columnCount)
-      let rowSpan = min(maxRow - minRow + 1, rowCount)
-      for rowStep in 0..<rowSpan {
-        let row = ShapePlacementWrapping.wrappedIndex(minRow + rowStep, modulus: rowCount)
-        let rowOffset = row * columnCount
-        for colStep in 0..<colSpan {
-          let col = ShapePlacementWrapping.wrappedIndex(minCol + colStep, modulus: columnCount)
-          var entry = cellHead[rowOffset + col]
-          while entry >= 0 {
-            let colliderIndex = Int(entryColliderIndex[Int(entry)])
-            if visitStamp[colliderIndex] != stamp {
-              visitStamp[colliderIndex] = stamp
-              if ShapePlacementCollision.checkPreparedCandidate(
-                preparedCandidate,
-                candidateAbsBoundingRadius: candidateAbsRadius,
-                against: allColliders[colliderIndex],
-                tileSize: tileSize,
-                minimumTileHalfDimension: minimumTileHalfDimension,
-                edgeBehavior: edgeBehavior,
-                wrapOffsets: wrapOffsets,
-                trackMinimumSurfaceGap: trackMinimumSurfaceGap,
-                minimumSurfaceGap: &minimumSurfaceGap,
-                diagnostics: diagnostics,
-              ) == false {
-                return false
-              }
-            }
-            entry = entryNext[Int(entry)]
-          }
-        }
-      }
+    let prepared = ShapePlacementCollision.PreparedCandidate(candidate: candidate)
+    return visitNeighbors(around: candidate.transformBasis.position, radius: queryRadius) { index in
+      ShapePlacementCollision.checkPreparedCandidate(
+        prepared,
+        candidateAbsBoundingRadius: candidateAbsRadius,
+        against: allColliders[index],
+        tileSize: tileSize,
+        minimumTileHalfDimension: minimumTileHalfDimension,
+        edgeBehavior: behavior,
+        wrapOffsets: wrapOffsets,
+        trackMinimumSurfaceGap: trackMinimumSurfaceGap,
+        minimumSurfaceGap: &minimumSurfaceGap,
+        diagnostics: diagnostics,
+      )
     }
-
-    return true
   }
 
-  /// Visits all unique neighbor collider indices within a radius (used by toroidal relaxation).
+  /// Visits each collider in the search rectangle once, even when it spans several cells.
   package mutating func forEachNeighbor(
     around position: CGPoint,
     radius: CGFloat,
     _ body: (Int) -> Void,
   ) {
+    visitNeighbors(around: position, radius: radius) { index in
+      body(index)
+      return true
+    }
+  }
+
+  @discardableResult
+  private mutating func visitNeighbors(
+    around position: CGPoint, radius: CGFloat, _ visit: (Int) -> Bool,
+  ) -> Bool {
     currentStamp &+= 1
     if currentStamp == 0 {
-      for idx in visitStamp.indices {
-        visitStamp[idx] = 0
-      }
+      for idx in visitStamp.indices { visitStamp[idx] = 0 }
       currentStamp = 1
     }
     let stamp = currentStamp
+    let cells = cells(around: position, radius: radius)
+    return cells.visit { index in
+      var entry = cellHead[index]
+      while entry >= 0 {
+        let collider = Int(entryColliderIndex[Int(entry)])
+        if visitStamp[collider] != stamp {
+          visitStamp[collider] = stamp
+          guard visit(collider) else { return false }
+        }
+        entry = entryNext[Int(entry)]
+      }
+      return true
+    }
+  }
 
+  /// Insertion, rejection and matching must walk the same cells in the same order.
+  /// Wrap the start once, then step across the seam without taking a remainder per cell.
+  private struct Cells {
+    let column, row, width, height: Int
+    let columns, rows: Int
+
+    @discardableResult
+    func visit(_ body: (Int) -> Bool) -> Bool {
+      var y = row, vertical = height
+      while vertical > 0 {
+        let start = y * columns
+        var x = column, horizontal = width
+        while horizontal > 0 {
+          guard body(start + x) else { return false }
+
+          x += 1
+          if x == columns { x = 0 }
+          horizontal -= 1
+        }
+        y += 1
+        if y == rows { y = 0 }
+        vertical -= 1
+      }
+      return true
+    }
+  }
+
+  private func cells(around position: CGPoint, radius: CGFloat) -> Cells {
     let r = max(radius, 0)
-    let minCol = Int(floor((position.x - r) * inverseCellWidth))
-    let maxCol = Int(floor((position.x + r) * inverseCellWidth))
-    let minRow = Int(floor((position.y - r) * inverseCellHeight))
-    let maxRow = Int(floor((position.y + r) * inverseCellHeight))
-
+    let left = Int(floor((position.x - r) * inverseCellWidth))
+    let right = Int(floor((position.x + r) * inverseCellWidth))
+    let top = Int(floor((position.y - r) * inverseCellHeight))
+    let bottom = Int(floor((position.y + r) * inverseCellHeight))
     switch edgeBehavior {
     case .finite:
-      let clampedMinCol = max(0, min(columnCount - 1, minCol))
-      let clampedMaxCol = max(0, min(columnCount - 1, maxCol))
-      let clampedMinRow = max(0, min(rowCount - 1, minRow))
-      let clampedMaxRow = max(0, min(rowCount - 1, maxRow))
-      for row in clampedMinRow...clampedMaxRow {
-        let rowOffset = row * columnCount
-        for col in clampedMinCol...clampedMaxCol {
-          var entry = cellHead[rowOffset + col]
-          while entry >= 0 {
-            let colliderIndex = Int(entryColliderIndex[Int(entry)])
-            if visitStamp[colliderIndex] != stamp {
-              visitStamp[colliderIndex] = stamp
-              body(colliderIndex)
-            }
-            entry = entryNext[Int(entry)]
-          }
-        }
-      }
-
+      let x = max(0, min(columnCount - 1, left)), y = max(0, min(rowCount - 1, top))
+      let endX = max(0, min(columnCount - 1, right)), endY = max(0, min(rowCount - 1, bottom))
+      return Cells(column: x, row: y, width: endX - x + 1, height: endY - y + 1, columns: columnCount, rows: rowCount)
     case .seamlessWrapping:
-      let colSpan = min(maxCol - minCol + 1, columnCount)
-      let rowSpan = min(maxRow - minRow + 1, rowCount)
-      for rowStep in 0..<rowSpan {
-        let row = ShapePlacementWrapping.wrappedIndex(minRow + rowStep, modulus: rowCount)
-        let rowOffset = row * columnCount
-        for colStep in 0..<colSpan {
-          let col = ShapePlacementWrapping.wrappedIndex(minCol + colStep, modulus: columnCount)
-          var entry = cellHead[rowOffset + col]
-          while entry >= 0 {
-            let colliderIndex = Int(entryColliderIndex[Int(entry)])
-            if visitStamp[colliderIndex] != stamp {
-              visitStamp[colliderIndex] = stamp
-              body(colliderIndex)
-            }
-            entry = entryNext[Int(entry)]
-          }
-        }
-      }
+      return Cells(
+        column: ShapePlacementWrapping.wrappedIndex(left, modulus: columnCount),
+        row: ShapePlacementWrapping.wrappedIndex(top, modulus: rowCount),
+        width: min(right - left + 1, columnCount), height: min(bottom - top + 1, rowCount),
+        columns: columnCount, rows: rowCount,
+      )
     }
   }
 

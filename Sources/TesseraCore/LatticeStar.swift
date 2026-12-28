@@ -237,7 +237,81 @@ package struct StarLayout {
     package var rhombs = 0
     package var isStar = true
     package var turn = Double.pi
-    package var index = -1
+    mutating func add(isSharp: Bool, first: Double, second: Double) {
+      rhombs += 1
+      if !isSharp { isStar = false }
+      if abs(first) < abs(turn) - 1e-9 { turn = first }
+      if abs(second) < abs(turn) - 1e-9 { turn = second }
+    }
+  }
+
+  /// Candidate stars in drawing order for a rhomb. The cell and its eight
+  /// neighbors include every center closer than either cell dimension.
+  private struct StarCenters {
+    let points: [SIMD2<Double>]
+    let canvas: SIMD2<Double>
+    let wraps: Bool
+    let side: Int
+    let reach: Double
+    private var candidates: [[Int]]
+
+    init(_ points: [SIMD2<Double>], canvas: SIMD2<Double>, wraps: Bool) {
+      self.points = points
+      self.canvas = canvas
+      self.wraps = wraps
+      // Aim for two centers per cell. For three cells or fewer in each
+      // direction every cell would already be a neighbor.
+      side = max(1, Int((Double(points.count) / 2).squareRoot()))
+      let distance = min(canvas.x, canvas.y) / Double(side)
+      reach = distance * distance
+      candidates = Array(repeating: [], count: side * side)
+      guard side > 3 else { return }
+
+      for (index, point) in points.enumerated() {
+        let home = cell(point)
+        for row in (home.y - 1)...(home.y + 1) {
+          for column in (home.x - 1)...(home.x + 1) {
+            if wraps {
+              candidates[(row + side) % side * side + (column + side) % side].append(index)
+            } else if (0..<side).contains(row), (0..<side).contains(column) {
+              candidates[row * side + column].append(index)
+            }
+          }
+        }
+      }
+    }
+
+    private func cell(_ point: SIMD2<Double>) -> SIMD2<Int> {
+      var u = point / canvas
+      if wraps { u -= u.rounded(.down) }
+      let xy = u * Double(side)
+      // On a very narrow finite canvas the margin can span many cell widths.
+      let last = Double(side - 1)
+      return SIMD2(Int(max(0, min(last, xy.x))), Int(max(0, min(last, xy.y))))
+    }
+
+    typealias Match = (index: Int, distance: Double, away: SIMD2<Double>)
+
+    func closest(to point: SIMD2<Double>) -> Match {
+      func search(_ indices: some Collection<Int>) -> Match {
+        var closest = (index: 0, distance: Double.infinity, away: SIMD2(0.0, -1))
+        for index in indices {
+          var away = point - points[index]
+          if wraps { away -= (away / canvas).rounded(.toNearestOrAwayFromZero) * canvas }
+          let distance = (away * away).sum()
+          if distance < closest.distance - 1e-9 { closest = (index, distance, away) }
+        }
+        return closest
+      }
+      if side > 3 {
+        let center = cell(point)
+        let match = search(candidates[center.y * side + center.x])
+        // Leave room for the tie tolerance at every comparison. Near
+        // the search boundary, replay the whole list in drawing order.
+        if match.distance < reach - Double(points.count) * 1e-9 { return match }
+      }
+      return search(points.indices)
+    }
   }
 
   /// `nil` when three lines meet in one point.
@@ -268,9 +342,10 @@ package struct StarLayout {
       return (lines.indices.map { lines[$0] - Int(tiles.x * across[$0] + tiles.y * down[$0]) }, point - tiles * canvas)
     }
 
-    struct Rhomb { var first, second, p, q, kind: Int; var center, axis: SIMD2<Double>; var corners: [[Int]] }
+    struct Rhomb { var first, second, p, q, kind: Int; var center, axis: SIMD2<Double> }
     var rhombs: [Rhomb] = []
     var corners: [[Int]: Corner] = [:]
+    let turns = vectors.map { (away: atan2($0.x, -$0.y), back: atan2(-$0.x, $0.y)) }
     let angles = star.acuteAngles
     func range(_ index: Int) -> ClosedRange<Int> {
       let ends = [(low.x, low.y), (high.x, low.y), (low.x, high.y), (high.x, high.y)]
@@ -301,21 +376,16 @@ package struct StarLayout {
 
               lines[index] = Int(line.rounded(.up))
             }
-            var keys: [[Int]] = []
             for (a, b) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
               lines[first] = p + a
               lines[second] = q + b
               let corner = folded(lines, at: place(lines))
-              keys.append(corner.lines)
-              var entry = corners[corner.lines] ?? Corner(position: corner.position)
-              entry.rhombs += 1
-              // The corner is sharp where both edges leave in directions less than a quarter turn apart.
-              if (a == b ? dot : -dot) < -1e-9 { entry.isStar = false }
-              for (vector, isAway) in [(vectors[first], a == 0), (vectors[second], b == 0)] {
-                let edge = isAway ? vector : -vector, turn = atan2(edge.x, -edge.y)
-                if abs(turn) < abs(entry.turn) - 1e-9 { entry.turn = turn }
-              }
-              corners[corner.lines] = entry
+              // The corner is sharp where both edges leave less than a quarter turn apart.
+              corners[corner.lines, default: Corner(position: corner.position)].add(
+                isSharp: (a == b ? dot : -dot) >= -1e-9,
+                first: a == 0 ? turns[first].away : turns[first].back,
+                second: b == 0 ? turns[second].away : turns[second].back,
+              )
             }
             lines[first] = p
             lines[second] = q
@@ -328,7 +398,6 @@ package struct StarLayout {
               kind: kind,
               center: center,
               axis: axis,
-              corners: keys,
             ))
           }
         }
@@ -355,19 +424,21 @@ package struct StarLayout {
     for (index, entry) in stars.enumerated() {
       add(.star(entry.key), entry.value.position, entry.value.turn, kind: 0, star: index)
     }
+    let centers = StarCenters(stars.map(\.value.position), canvas: canvas, wraps: wraps)
     for rhomb in rhombs {
-      var closest = (index: 0, distance: Double.infinity, away: SIMD2(0.0, -1))
-      for (index, entry) in stars.enumerated() {
-        var away = rhomb.center - entry.value.position
-        if wraps { away -= (away / canvas).rounded(.toNearestOrAwayFromZero) * canvas }
-        let distance = (away * away).sum()
-        if distance < closest.distance - 1e-9 { closest = (index, distance, away) }
-      }
+      let closest = centers.closest(to: rhomb.center)
       // A square can point along either diagonal.
       let isSquare = rhomb.kind == angles.count && abs(angles[angles.count - 1] - .pi / 2) < 1e-6
-      let axes = isSquare ? [rhomb.axis, SIMD2(-rhomb.axis.y, rhomb.axis.x)] : [rhomb.axis]
-      let up = axes.flatMap { [$0, -$0] }
-        .max { ($0 * closest.away).sum() < ($1 * closest.away).sum() - 1e-9 } ?? rhomb.axis
+      var up = rhomb.axis
+      func consider(_ candidate: SIMD2<Double>) {
+        if (up * closest.away).sum() < (candidate * closest.away).sum() - 1e-9 { up = candidate }
+      }
+      consider(-rhomb.axis)
+      if isSquare {
+        let other = SIMD2(-rhomb.axis.y, rhomb.axis.x)
+        consider(other)
+        consider(-other)
+      }
       add(
         .rhomb(first: rhomb.first, second: rhomb.second, p: rhomb.p, q: rhomb.q),
         rhomb.center, atan2(up.x, -up.y), kind: rhomb.kind, star: closest.index,
@@ -381,18 +452,40 @@ package struct StarLayout {
 // MARK: - Shapes
 
 package extension StarLayout {
-  /// Which of `outlines` goes on which spots. Round shapes suit the centers of stars, and slim ones narrow rhombs.
+  struct Sizing {
+    package let bounds: CGRect
+    package let isWide: Bool
+    package let scales: [Double]
+  }
+
+  /// A shape's size and orientation depend on the kind of spot, never on its location.
+  /// Measure each outline once per kind, even when the tile has thousands of spots.
+  func sizing(for outlines: [UUID: [CGPoint]], cellSize: CGSize) -> [UUID: Sizing] {
+    let measured = outlines.mapValues { (outline: $0, bounds: $0.boundingBox) }
+    let largest = measured.values.map { max($0.bounds.width, $0.bounds.height) }.max() ?? 0
+    let edge = min(edge.width, edge.height), cell = min(cellSize.width, cellSize.height)
+    let rooms = (0..<star.spotKinds).map { room(for: $0) }
+    return measured.mapValues { shape in
+      let box = shape.bounds, span = max(box.width, box.height)
+      let wide = box.height < box.width * 0.75
+      // A shape that is smaller than the others only stays a little smaller.
+      let family = span > 0 ? pow(span / largest, 0.35) : 1
+      let scales = rooms.map { room in
+        span > 0 ? room.scale(for: shape.outline, isTurned: wide) * edge * largest * family / cell : 1
+      }
+      return Sizing(bounds: box, isWide: wide, scales: scales)
+    }
+  }
+
+  /// Round shapes suit the centers of stars, and slim ones narrow rhombs.
   struct Assignment {
     /// The shapes for each kind of spot, from the closest to the farthest from a star.
     private(set) var shapes: [[Int]]
     private let rings: [[Double]]
 
-    package init(outlines: [[CGPoint]], star: LatticeStar) {
-      let roundness = outlines.map { outline -> Double in
-        let box: CGRect = outline.boundingBox
-        return min(box.width, box.height) / max(box.width, box.height, 0.001)
-      }
-      var rest = Array(outlines.indices)
+    package init(bounds: [CGRect], star: LatticeStar) {
+      let roundness = bounds.map { min($0.width, $0.height) / max($0.width, $0.height, 0.001) }
+      var rest = Array(bounds.indices)
       let center = rest.first { roundness[$0] >= 0.72 } ?? rest.max { roundness[$0] < roundness[$1] }
       // A slim shape alone in the middle points somewhere at random. The star reads better without it.
       var shapes = [center.map { roundness[$0] >= 0.55 ? [$0] : [] } ?? []]

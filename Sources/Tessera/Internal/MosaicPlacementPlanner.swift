@@ -20,12 +20,52 @@ struct MosaicPlacementPlanner {
 
   var inputs: Inputs
 
+  typealias Layout = (base: [SnapshotPlacementDescriptor], layers: [SnapshotPatternLayer])
+
+  /// Motions can rearrange the shapes in a fixed region without rebuilding its
+  /// mask, drawing order, artwork variants or fingerprint for every step.
+  struct FixedRegion: Sendable {
+    private let planner: MosaicPlacementPlanner
+    private let edgeBehavior: TesseraEdgeBehavior
+    private let region: TesseraResolvedPolygonRegion?
+    private let mask: (any PlacementMask)?
+
+    init(_ snapshot: TesseraSnapshot, pattern: Pattern, pins: [PinnedSymbol]) {
+      let model = snapshot.renderModel
+      planner = MosaicPlacementPlanner(inputs: .init(
+        pattern: pattern, mode: snapshot.mode, resolvedSize: snapshot.size,
+        resolvedSeed: snapshot.requestKey.resolvedSeed,
+        region: model.region, regionRendering: model.regionRendering, pinnedSymbols: pins,
+      ))
+      edgeBehavior = model.edgeBehavior
+      region = model.resolvedRegion
+      mask = planner.baseMask(globalMask: model.resolvedGlobalAlphaMask, mosaicMasks: model.mosaics.map(\.mask))
+    }
+
+    /// Only placement changes. All layers share the region and exclusions of the first frame.
+    func layout(for pattern: Pattern) async throws -> Layout {
+      var frame = planner
+      frame.inputs.pattern = pattern
+      let base = frame.placeBaseLayer(edgeBehavior: edgeBehavior, resolvedRegion: region, baseAllowedMask: mask)
+      try Task.checkCancellation()
+      let layers = try await frame.placeAdditionalLayers(
+        edgeBehavior: edgeBehavior, resolvedRegion: region, baseAllowedMask: mask,
+        baseSymbols: base.symbols, basePlacedDescriptors: base.rawPlacements,
+      )
+      return (base.placements, layers)
+    }
+  }
+
   /// Computes one deterministic snapshot from the provided planner inputs.
   @concurrent
   func makeSnapshot(
+    adjustment: TesseraRenderer.PlacementAdjustment? = nil,
+    measurements: TesseraRenderer.FitMeasurements.Use? = nil,
+    preparingArtwork prepare: TesseraRenderer.ArtworkPreparation? = nil,
     onEvent: @Sendable (TesseraComputationEvent) -> Void,
   ) async throws -> TesseraSnapshot {
-    let startedAt = Date().timeIntervalSinceReferenceDate
+    let startedAt = ContinuousClock.now
+    try Task.checkCancellation()
     let edgeBehavior = resolvedEdgeBehavior(mode: inputs.mode, region: inputs.region)
     let resolvedRegion = inputs.region.resolvedPolygon(in: inputs.resolvedSize)
     let resolvedGlobalAlphaMask: TesseraAlphaMask? = if inputs.region.isAlphaMask {
@@ -59,13 +99,6 @@ struct MosaicPlacementPlanner {
       baseAllowedMask: maskPreparation.baseAllowedMask,
     )
     try Task.checkCancellation()
-    let additionalLayers = try await placeAdditionalLayers(
-      edgeBehavior: edgeBehavior,
-      resolvedRegion: resolvedRegion,
-      baseAllowedMask: maskPreparation.baseAllowedMask,
-      basePlacedDescriptors: basePlacement.rawPlacements,
-    )
-
     let requestKey = makeRequestKey()
     let fingerprint = TesseraFingerprint(
       rawValue: TesseraFingerprintBuilder.fingerprint(
@@ -74,8 +107,12 @@ struct MosaicPlacementPlanner {
       ),
     )
     // Pins share the base draw order for a single layer. Otherwise they sit above every layer.
-    let separatePins = !inputs.pinnedSymbols.isEmpty && (!additionalLayers.isEmpty || !mosaicPlacements.layers.isEmpty)
-    let snapshot = TesseraSnapshot(
+    let separatePins = !inputs.pinnedSymbols.isEmpty && (!mosaicPlacements.layers.isEmpty ||
+      inputs.pattern.additionalLayers.contains { layer in
+        !layer.symbols.isEmpty ||
+          !TesseraPlacementResolver.resolve(symbols: layer.symbols, placement: layer.placement).symbols.isEmpty
+      })
+    var snapshot = TesseraSnapshot(
       mode: inputs.mode,
       size: inputs.resolvedSize,
       fingerprint: fingerprint,
@@ -92,7 +129,6 @@ struct MosaicPlacementPlanner {
         ),
         baseOffset: inputs.pattern.offset,
         baseBlendMode: inputs.pattern.blendMode,
-        additionalLayers: additionalLayers,
         mosaics: mosaicPlacements.layers,
         pinOverlay: separatePins ? SnapshotLayerDrawing(symbols: [], placements: [], pins: inputs.pinnedSymbols) : nil,
         resolvedRegion: resolvedRegion,
@@ -100,11 +136,41 @@ struct MosaicPlacementPlanner {
         performanceDiagnostics: SnapshotPerformanceDiagnostics(
           baseLayer: basePlacement.diagnostics,
           mosaicLayers: mosaicPlacements.diagnostics,
-          computationDurationSeconds: max(0, Date().timeIntervalSinceReferenceDate - startedAt),
         ),
       ),
     )
-    return try await snapshot.applyingFit(inputs.pattern.fit)
+    // Clients use this diagnostic to decide whether another placement attempt is affordable.
+    // Don't charge their own edits or the main-actor drawing of Fit masks to the solver.
+    let initialPlanning = startedAt.duration(to: .now)
+    var obstacles = basePlacement.rawPlacements
+    if case let .base(edit) = adjustment {
+      snapshot = edit(snapshot)
+      if !inputs.pattern.additionalLayers.isEmpty {
+        obstacles = Self.placedDescriptors(
+          of: snapshot.renderModel.baseDrawing.placements, symbols: snapshot.renderModel.baseDrawing.sourceSymbols,
+        )
+      }
+    }
+
+    try Task.checkCancellation()
+    let additionalStart = ContinuousClock.now
+    snapshot.renderModel.additionalLayers = try await placeAdditionalLayers(
+      edgeBehavior: edgeBehavior,
+      resolvedRegion: resolvedRegion,
+      baseAllowedMask: maskPreparation.baseAllowedMask,
+      baseSymbols: snapshot.renderModel.baseDrawing.sourceSymbols,
+      basePlacedDescriptors: obstacles,
+    )
+    let elapsed = (initialPlanning + additionalStart.duration(to: .now)).components
+    snapshot.renderModel.performanceDiagnostics.computationDurationSeconds =
+      Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+    if case let .all(edit) = adjustment { snapshot = edit(snapshot) }
+    try Task.checkCancellation()
+    if let prepare {
+      await prepare(snapshot)
+      try Task.checkCancellation()
+    }
+    return try await snapshot.applyingFit(inputs.pattern.fit, measurements: measurements)
   }
 
   /// Re-plans additional layers against the edited base placements in `snapshot` (including manual moves,
@@ -134,6 +200,7 @@ struct MosaicPlacementPlanner {
       edgeBehavior: edgeBehavior,
       resolvedRegion: resolvedRegion,
       baseAllowedMask: maskPreparation.baseAllowedMask,
+      baseSymbols: snapshot.renderModel.baseDrawing.sourceSymbols,
       basePlacedDescriptors: editedBaseDescriptors,
     )
     var updated = snapshot
@@ -315,6 +382,14 @@ extension MosaicPlacementPlanner {
     }
   }
 
+  private func baseMask(globalMask: TesseraAlphaMask?, mosaicMasks: [MosaicShapeMask]) -> (any PlacementMask)? {
+    guard !mosaicMasks.isEmpty else { return globalMask }
+
+    return BaseAllowedPlacementMask(
+      canvasSize: inputs.resolvedSize, globalMask: globalMask, mosaicMasks: mosaicMasks,
+    )
+  }
+
   @concurrent
   func prepareMosaicAndBaseMasks(
     globalMask: TesseraAlphaMask?,
@@ -347,16 +422,11 @@ extension MosaicPlacementPlanner {
         globalMask: globalMask,
       )
     }
-    let baseAllowedMask = BaseAllowedPlacementMask(
-      canvasSize: inputs.resolvedSize,
-      globalMask: globalMask,
-      mosaicMasks: mosaicMasks,
-    )
     return (
       mosaicMasks: mosaicMasks,
       mosaicMaskPreparationDurations: rawMasks.map(\.durationSeconds),
       mosaicPlacementMasks: mosaicPlacementMasks,
-      baseAllowedMask: baseAllowedMask,
+      baseAllowedMask: baseMask(globalMask: globalMask, mosaicMasks: mosaicMasks),
     )
   }
 
@@ -721,37 +791,36 @@ extension MosaicPlacementPlanner {
       alphaMask: baseAllowedMask,
     )
 
-    let placementDiagnostics = ShapePlacementCollision.Diagnostics()
-    var generator = SeededGenerator(seed: seed(for: resolved.placement))
-    let placed = ShapePlacementEngine.placeSymbolDescriptors(
-      in: inputs.resolvedSize,
-      symbolDescriptors: symbolDescriptors,
-      pinnedSymbolDescriptors: pinnedSymbolDescriptors,
+    let request = BasePlacementRequest(
+      size: inputs.resolvedSize,
+      symbols: symbolDescriptors,
+      pins: pinnedSymbolDescriptors,
       edgeBehavior: edgeBehavior,
       placement: resolved.placement,
       symmetry: inputs.pattern.symmetry,
       region: resolvedRegion,
-      alphaMask: baseAllowedMask,
-      randomGenerator: &generator,
-      diagnostics: placementDiagnostics,
+      seed: seed(for: resolved.placement),
+      recordsDiagnostics: true,
     )
+    let (result, cache) = request.place(allowedBy: baseAllowedMask)
 
     let normalizedPlacements = makeSnapshotPlacements(
-      from: placed,
+      from: result.placements,
       symbols: resolved.symbols,
       placement: resolved.placement,
-      layerSeed: seed(for: resolved.placement),
+      layerSeed: request.seed,
       canvasSize: inputs.resolvedSize,
     )
 
     return (
       symbols: resolved.symbols,
       placements: normalizedPlacements,
-      rawPlacements: placed,
+      rawPlacements: result.placements,
       diagnostics: SnapshotPerformanceDiagnostics.Layer(
         id: nil,
         maskPreparationDurationSeconds: nil,
-        placement: placementDiagnostics.summary(),
+        placement: result.diagnostics,
+        placementCache: cache,
       ),
     )
   }
@@ -761,6 +830,7 @@ extension MosaicPlacementPlanner {
     edgeBehavior: TesseraEdgeBehavior,
     resolvedRegion: TesseraResolvedPolygonRegion?,
     baseAllowedMask: (any PlacementMask)?,
+    baseSymbols: [Symbol],
     basePlacedDescriptors: [ShapePlacementEngine.PlacedSymbolDescriptor],
   ) async throws -> [SnapshotPatternLayer] {
     guard inputs.pattern.additionalLayers.isEmpty == false else { return [] }
@@ -790,7 +860,8 @@ extension MosaicPlacementPlanner {
       placements: [ShapePlacementEngine.PlacedSymbolDescriptor],
       offset: CGSize,
     )] = [
-      (id: nil, symbols: inputs.pattern.symbols, placements: basePlacedDescriptors, offset: inputs.pattern.offset),
+      // The resolved base also owns any symbols introduced by inline subgrids.
+      (id: nil, symbols: baseSymbols, placements: basePlacedDescriptors, offset: inputs.pattern.offset),
     ]
 
     for layer in inputs.pattern.additionalLayers {
@@ -811,19 +882,21 @@ extension MosaicPlacementPlanner {
       var clipMaskPath: CGPath?
 
       switch layer.interaction {
-      case .independent, .clipToPreviousLayer:
-        var generator = SeededGenerator(seed: seed(for: resolved.placement))
-        placed = ShapePlacementEngine.placeSymbolDescriptors(
-          in: inputs.resolvedSize,
-          symbolDescriptors: symbolDescriptors,
-          pinnedSymbolDescriptors: basePinned,
+      case .independent, .clipToPreviousLayer, .avoidPreviousLayers:
+        // Earlier layers are obstacles at their edited positions, including offsets and reflected artwork.
+        let pins = layer.interaction == .avoidPreviousLayers ? basePinned + accumulatedObstacles : basePinned
+        let request = BasePlacementRequest(
+          size: inputs.resolvedSize,
+          symbols: symbolDescriptors,
+          pins: pins,
           edgeBehavior: edgeBehavior,
           placement: resolved.placement,
           symmetry: layer.symmetry,
           region: resolvedRegion,
-          alphaMask: baseAllowedMask,
-          randomGenerator: &generator,
+          seed: seed(for: resolved.placement),
+          recordsDiagnostics: false,
         )
+        placed = request.place(allowedBy: baseAllowedMask).0.placements
         if case let .clipToPreviousLayer(targetID) = layer.interaction {
           let target = targetID.flatMap { id in previousLayers.first(where: { $0.id == id }) } ?? previousLayers.last
           if let target {
@@ -837,19 +910,6 @@ extension MosaicPlacementPlanner {
             )
           }
         }
-      case .avoidPreviousLayers:
-        var generator = SeededGenerator(seed: seed(for: resolved.placement))
-        placed = ShapePlacementEngine.placeSymbolDescriptors(
-          in: inputs.resolvedSize,
-          symbolDescriptors: symbolDescriptors,
-          pinnedSymbolDescriptors: basePinned + accumulatedObstacles,
-          edgeBehavior: edgeBehavior,
-          placement: resolved.placement,
-          symmetry: layer.symmetry,
-          region: resolvedRegion,
-          alphaMask: baseAllowedMask,
-          randomGenerator: &generator,
-        )
       case let .attachToAnchors(role):
         placed = Self.placeAttachedToAnchors(
           symbolDescriptors: symbolDescriptors,

@@ -42,7 +42,11 @@ final class FitCopies: Sendable {
         * scale + handicap
       guard isClipped else { return distance }
 
-      return max(distance, max(max(left - pointX, pointX - right), max(top - pointY, pointY - bottom)))
+      return max(distance, clipDistance(pointX, pointY))
+    }
+
+    func clipDistance(_ pointX: Float, _ pointY: Float) -> Float {
+      max(max(left - pointX, pointX - right), max(top - pointY, pointY - bottom))
     }
   }
 
@@ -113,28 +117,52 @@ final class FitCopies: Sendable {
 
   /// The copies that can be closest within `reach` points of a middle.
   private func nearby(_ middleX: Float, _ middleY: Float, reach: Float) -> [Int] {
-    func distances(_ x: [Float], _ y: [Float]) -> [Float] {
-      vForce.sqrt(vDSP.add(vDSP.square(vDSP.add(-middleX, x)), vDSP.square(vDSP.add(-middleY, y))))
+    let count = copies.count, length = vDSP_Length(copies.count)
+    // Keep four vectors for the whole block. Every operation reuses its input or a single scratch row.
+    return withUnsafeTemporaryAllocation(of: Float.self, capacity: 4 * count) { buffer in
+      let least = buffer.baseAddress!, most = least + count, margin = most + count, work = margin + count
+      func distances(_ x: [Float], _ y: [Float], into result: UnsafeMutablePointer<Float>) {
+        var dx = -middleX, dy = -middleY, size = Int32(count)
+        vDSP_vsadd(x, 1, &dx, result, 1, length)
+        vDSP_vsq(result, 1, result, 1, length)
+        vDSP_vsadd(y, 1, &dy, work, 1, length)
+        vDSP_vsq(work, 1, work, 1, length)
+        vDSP_vadd(result, 1, work, 1, result, 1, length)
+        vvsqrtf(result, result, &size)
+      }
+      // The least and the most each distance can be, without looking at the shape.
+      var reach = reach
+      vDSP_vsmul(slope, 1, &reach, margin, 1, length)
+      distances(x, y, into: least)
+      vDSP_vsub(radius, 1, least, 1, least, 1, length)
+      vDSP_vmul(least, 1, rise, 1, least, 1, length)
+      vDSP_vadd(least, 1, handicap, 1, least, 1, length)
+      vDSP_vsub(margin, 1, least, 1, least, 1, length)
+      distances(coreX, coreY, into: most)
+      vDSP_vmul(most, 1, slope, 1, most, 1, length)
+      vDSP_vadd(most, 1, handicap, 1, most, 1, length)
+      vDSP_vadd(most, 1, margin, 1, most, 1, length)
+
+      var limit = Float.infinity, index = 0
+      while index < count {
+        if copies[index].isClipped {
+          // Clipping can only increase the distance, so a clip already past the limit needs no ink lookup.
+          if copies[index].clipDistance(middleX, middleY) + margin[index] < limit {
+            limit = min(limit, copies[index].distance(middleX, middleY) + margin[index])
+          }
+        } else if most[index] < limit {
+          limit = most[index]
+        }
+        index += 1
+      }
+      var result: [Int] = []
+      index = 0
+      while index < count {
+        if least[index] <= limit { result.append(index) }
+        index += 1
+      }
+      return result
     }
-    // The least and the most each distance can be, without looking at the shape.
-    let margin = vDSP.multiply(reach, slope)
-    let least = vDSP.subtract(
-      vDSP.add(vDSP.multiply(vDSP.subtract(distances(x, y), radius), rise), handicap), margin,
-    )
-    var most = vDSP.add(vDSP.add(vDSP.multiply(distances(coreX, coreY), slope), handicap), margin)
-    var index = 0
-    while index < copies.count {
-      if copies[index].isClipped { most[index] = copies[index].distance(middleX, middleY) + margin[index] }
-      index += 1
-    }
-    let limit = vDSP.minimum(most)
-    var result: [Int] = []
-    index = 0
-    while index < copies.count {
-      if least[index] <= limit { result.append(index) }
-      index += 1
-    }
-    return result
   }
 
   /// Fills in a block of samples with the closest copy, its distance, and how much closer it is than the next one.

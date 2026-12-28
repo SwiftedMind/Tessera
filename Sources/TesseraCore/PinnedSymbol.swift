@@ -99,6 +99,32 @@ public struct TesseraPinnedSymbol: Identifiable, @unchecked Sendable {
   /// Optional Make Room behavior applied around this pinned symbol's boundary.
   public var roomEffect: PinnedRoomEffect?
   private let builder: () -> AnyView
+  package var imageProvider: (@MainActor (CGFloat) -> TesseraSymbolImage?)?
+
+  /// Offer a ready image at the requested pixels per symbol point, or nil to draw the view.
+  public func providingImage(_ image: @escaping @MainActor (CGFloat) -> TesseraSymbolImage?) -> Self {
+    var copy = self
+    copy.imageProvider = image
+    return copy
+  }
+
+  package var artworkNaturalSize: (@MainActor () -> CGSize?)?
+  package var artworkKey: (@MainActor () -> any Hashable & Sendable)?
+
+  /// Share a drawing across Fit measurements and animated journeys. Only opt in if the returned
+  /// value describes all inputs to the view's size and pixels, including its colors.
+  ///
+  /// If the view has a fixed layout, `naturalSize` can supply its exact unpadded SwiftUI size
+  /// in points for new recordings. Include this size in the key. Return `nil` for automatic measurement.
+  public func cachingArtwork(
+    naturalSize: (@MainActor () -> CGSize?)? = nil,
+    by key: @escaping @MainActor () -> some Hashable & Sendable,
+  ) -> Self {
+    var copy = self
+    copy.artworkNaturalSize = naturalSize
+    copy.artworkKey = { key() }
+    return copy
+  }
 
   /// Optional SDF Make Room wrapping applied around a pinned symbol on fixed canvases.
   public struct PinnedRoomEffect: Hashable, Sendable {

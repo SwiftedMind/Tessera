@@ -33,44 +33,53 @@ struct FitContour {
 
   /// Closed lines with the positive side always on the same hand.
   private func loops() -> [[SIMD2<Float>]] {
+    guard columns > 1, rows > 1 else { return [] }
+
+    precondition(values.count == columns * rows)
+
+    return values.withUnsafeBufferPointer { loops(in: $0.baseAddress!) }
+  }
+
+  private func loops(in values: UnsafePointer<Float>) -> [[SIMD2<Float>]] {
     // Every crossed edge between two samples leads to exactly one other.
     let edges = columns * rows
-    var next = [Int32](repeating: -1, count: edges * 2)
-    func across(_ column: Int, _ row: Int) -> Int { row * columns + column }
-    func down(_ column: Int, _ row: Int) -> Int { edges + row * columns + column }
-
+    var next = FitField.plane(Int32(-1), count: edges * 2)
     var starts: [Int] = []
     for row in 0..<rows - 1 {
-      for column in 0..<columns - 1 {
-        let a = values[row * columns + column], b = values[row * columns + column + 1]
-        let c = values[(row + 1) * columns + column + 1], d = values[(row + 1) * columns + column]
+      var index = row * columns
+      let end = index + columns - 1
+      var a = values[index], d = values[index + columns]
+      while index < end {
+        let b = values[index + 1], c = values[index + columns + 1]
         let sides = (a > 0 ? 1 : 0) | (b > 0 ? 2 : 0) | (c > 0 ? 4 : 0) | (d > 0 ? 8 : 0)
-        guard sides != 0, sides != 15 else { continue }
-
-        let top = across(column, row), bottom = across(column, row + 1)
-        let left = down(column, row), right = down(column + 1, row)
-        func link(_ from: Int, _ to: Int) {
-          next[from] = Int32(to)
-          starts.append(from)
+        if sides != 0, sides != 15 {
+          let top = index, bottom = index + columns, left = edges + index, right = left + 1
+          func link(_ from: Int, _ to: Int) {
+            next[from] = Int32(to)
+            starts.append(from)
+          }
+          switch sides {
+          case 1: link(left, top)
+          case 2: link(top, right)
+          case 3: link(left, right)
+          case 4: link(right, bottom)
+          case 6: link(top, bottom)
+          case 7: link(left, bottom)
+          case 8: link(bottom, left)
+          case 9: link(bottom, top)
+          case 11: link(bottom, right)
+          case 12: link(right, left)
+          case 13: link(right, top)
+          case 14: link(top, left)
+          case 5:
+            if a + b + c + d > 0 { link(left, bottom); link(right, top) } else { link(left, top); link(right, bottom) }
+          default:
+            if a + b + c + d > 0 { link(top, left); link(bottom, right) } else { link(top, right); link(bottom, left) }
+          }
         }
-        switch sides {
-        case 1: link(left, top)
-        case 2: link(top, right)
-        case 3: link(left, right)
-        case 4: link(right, bottom)
-        case 6: link(top, bottom)
-        case 7: link(left, bottom)
-        case 8: link(bottom, left)
-        case 9: link(bottom, top)
-        case 11: link(bottom, right)
-        case 12: link(right, left)
-        case 13: link(right, top)
-        case 14: link(top, left)
-        case 5:
-          if a + b + c + d > 0 { link(left, bottom); link(right, top) } else { link(left, top); link(right, bottom) }
-        default:
-          if a + b + c + d > 0 { link(top, left); link(bottom, right) } else { link(top, right); link(bottom, left) }
-        }
+        a = b
+        d = c
+        index += 1
       }
     }
 
@@ -100,9 +109,11 @@ struct FitContour {
 
   private static func area(of points: [CGPoint]) -> CGFloat {
     var sum: CGFloat = 0
-    for (index, point) in points.enumerated() {
-      let next = points[(index + 1) % points.count]
+    var index = 0
+    while index < points.count {
+      let point = points[index], next = points[(index + 1) % points.count]
       sum += point.x * next.y - next.x * point.y
+      index += 1
     }
     return sum / 2
   }
@@ -112,9 +123,22 @@ struct FitContour {
     guard points.count > 4 else { return points }
 
     // Start from two points far apart, so neither end of the line sits on a straight stretch.
-    let anchor = points.indices.max { distance(points[$0], points[0]) < distance(points[$1], points[0]) } ?? 0
-    let ring = Array(points[anchor...] + points[..<anchor]) + [points[anchor]]
-    let opposite = ring.indices.max { distance(ring[$0], ring[0]) < distance(ring[$1], ring[0]) } ?? 0
+    func farthest(in line: [CGPoint]) -> Int {
+      var best = 0, longest: CGFloat = 0
+      var index = 1
+      while index < line.count {
+        let reach = distance(line[index], line[0])
+        if reach > longest { (best, longest) = (index, reach) }
+        index += 1
+      }
+      return best
+    }
+    let anchor = farthest(in: points)
+    var ring: [CGPoint] = []
+    ring.reserveCapacity(points.count + 1)
+    ring.append(contentsOf: points[anchor...])
+    ring.append(contentsOf: points[...anchor])
+    let opposite = farthest(in: ring)
     var keeps = [Bool](repeating: false, count: ring.count)
     keeps[0] = true
     keeps[opposite] = true
@@ -125,10 +149,13 @@ struct FitContour {
       let start = ring[first], end = ring[last]
       let length = max(distance(start, end), 1e-9)
       var farthest = first, most = tolerance
-      for index in first + 1..<last {
+      let dx = end.x - start.x, dy = end.y - start.y
+      var index = first + 1
+      while index < last {
         let point = ring[index]
-        let offset = abs((end.x - start.x) * (start.y - point.y) - (start.x - point.x) * (end.y - start.y)) / length
+        let offset = abs(dx * (start.y - point.y) - (start.x - point.x) * dy) / length
         if offset > most { (farthest, most) = (index, offset) }
+        index += 1
       }
       guard farthest > first else { continue }
 
@@ -136,7 +163,13 @@ struct FitContour {
       spans.append((first, farthest))
       spans.append((farthest, last))
     }
-    return ring.indices.dropLast().filter { keeps[$0] }.map { ring[$0] }
+    var result: [CGPoint] = []
+    var index = 0
+    while index < ring.count - 1 {
+      if keeps[index] { result.append(ring[index]) }
+      index += 1
+    }
+    return result
   }
 
   /// Whether the line turns sharply at a point.

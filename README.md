@@ -72,7 +72,7 @@ In `Package.swift`:
 
 ```swift
 dependencies: [
-  .package(url: "https://github.com/SwiftedMind/Tessera.git", from: "6.3.0"),
+  .package(url: "https://github.com/SwiftedMind/Tessera.git", from: "6.4.0"),
 ]
 ```
 
@@ -695,6 +695,59 @@ for try await event in renderer.makeSnapshotEvents(
 }
 ```
 
+#### Editing placements before Fit
+
+When a move, copy or swap should change the space between shapes, pass the edit into the snapshot request. Fit then sees the edited arrangement on its first pass. Use `.base` when later layers should avoid or attach to the edited base. Use `.all` to edit an already placed set of layers. Both options also work with `makeSnapshotEvents`.
+
+```swift
+let edited = try await renderer.makeSnapshot(
+  mode: .tile(size: CGSize(width: 256, height: 256)),
+  seed: .fixed(42),
+  adjustingPlacements: .base { snapshot in
+    guard let first = snapshot.originalBasePlacements.first, first.isEditable else { return snapshot }
+    let point = CGPoint(x: first.center.x + 12, y: first.center.y)
+    return snapshot.editingBasePlacements([0: .init(center: point)])
+  }
+)
+```
+
+The closure runs on the placement worker. Capture immutable values and use only indices from the snapshot it receives.
+
+When editing an existing snapshot, check `snapshot.hasFit`. If true, moving one placement can rebuild every surrounding tile. Use a worker and keep just the latest pending input while the current frame finishes. Discard its result if the gesture is canceled or superseded. To replay a whole set of edits, use `snapshot.replayingBasePlacements { generated in … }`. Apply the structural changes and the transforms to the supplied base. Tessera grows Fit once around the result. Rebuild dependent layers with the renderer when committing the pattern.
+
+If a symbol needs expensive drawing work, pass `preparingArtwork:` to `makeSnapshot` or `makeSnapshotEvents`. It runs once on the main actor after placement edits and before Fit reads any views. The supplied snapshot includes the chosen variants and pins. Use its `symbolViews` to identify the work, prepare paths on workers and return when the artwork is ready. Check for cancellation between batches. Fit and the final snapshot wait for this step.
+
+#### Sharing Fit measurements across previews
+
+Create one `TesseraRenderer.FitMeasurements()` on the main actor per drawing environment. Pass `fitMeasurements: .canvas(store)` for live edits. The store keeps weak references to measurements from up to three recent canvases. Two visible documents can share a store without keeping old snapshots alive. Each canvas measures new drawings independently of any previews. Related previews can read both the live measurements and a bounded preview cache with `fitMeasurements: .reuse(store)`. An optional `beforePreviewBatch` closure can wait for an interactive edit before the next short batch of SwiftUI recordings. The canvas never waits on this closure.
+
+When scrubbing a star layout, give `TesseraShiftLoop` the canvas’s `fitMeasurements: .canvas(store)` to reuse its unchanged shapes. Prepare the loop once for the gesture and call `snapshot(at:settled:)` off the main actor as the control moves. Use `settled: 1` for the landing. Omit the store when preparing a loop for export.
+
+Only SwiftUI artwork that supplies a key participates. For example, `symbol.cachingArtwork { context in … }` can return a hashable description of the resolved drawing for that placement. A pinned symbol takes a closure without a context. The same key lets `TravelReader` recognize an unchanged drawing across snapshots.
+
+If each drawing has a fixed frame, `symbol.cachingArtwork(naturalSize: { _ in size }) { _ in key }` can avoid an extra SwiftUI layout pass on the canvas and when preparing a journey. Supply the exact unpadded size in points that the view reports with no proposed size. Scaling, clipping and shadows can change the visible ink while leaving the layout size unchanged. Return `nil` for any copy that needs automatic measurement.
+
+Include everything that can change the pixels or size in that value, including any external state, colors and placement variants. Keep it small. If the view depends on unknown state, omit the key. A symbol ID alone cannot distinguish different drawings. Leave out `fitMeasurements:` when making the final print to measure every view afresh. Cache eviction only affects performance.
+
+#### Drawing previews and live canvases from existing images
+
+When a view already displays a centered bitmap, a snapshot can draw the same image directly. Use this only for the equivalent of `Image(decorative: image, scale: 1).resizable().frame(width: size.width, height: size.height).opacity(opacity)`. Keep the original symbol builder for all other uses.
+
+```swift
+let ready = symbol.providingImage { context, pixelsPerPoint in
+  guard let image = cachedImage(context, pixelsPerPoint) else { return nil }
+  return TesseraSymbolImage(image, size: size, opacity: opacity)
+}
+```
+
+Include `ready` in the pattern. Opt in on the snapshot view with `TesseraSnapshotView(snapshot: snapshot).usingSymbolImages(at: pixelsPerPoint)`. Pass the absolute resolution the original symbol would request, including display scale and zoom. Supply the original frame size in points and just the view's opacity. Tessera applies placement opacity, rotation and mirroring. A pin's provider takes only the resolution.
+
+The provider runs on the main actor during drawing. Look up the exact copy and its current inks in an existing cache. During a pinch, return `nil` when the view would request sharper artwork. This keeps the original view active until it can show the new resolution. Return `nil` for a miss or if the view adds effects, clipping, labels or other content. Vector graphics, snapshots with debug highlights, and copies that need non-normal blending keep their usual drawing. Fit and export use the original artwork independently.
+
+#### Tracing SwiftUI artwork off the main actor
+
+Use `VectorGraphic.prepareTrace(of:colorScheme:)` on the main actor to capture a view at its current size and appearance. Hand the returned function to a worker to read the paths, text and colors. This has the same limits as `VectorGraphic(tracing:colorScheme:)`. A photo or emoji can return `nil` because those pixels have no vector paths.
+
 ### Patterns that move
 
 `TesseraLiveView` plays a motion over a snapshot. It draws each distinct shape to a picture once and then only moves the pictures, so thousands of shapes stay smooth however detailed they are. Paused, it draws exactly what `TesseraSnapshotView` draws.
@@ -789,7 +842,7 @@ Canvas { context, size in
 - Progress 0 and 1 are exactly the two patterns, and each picture depends on nothing but its progress. Drive it with a clock or a finger, or play it backwards for Undo.
 - To change course, call `interrupted(at:pace:speed:)` and start a new journey from the scene it returns. Shapes carry on at the speed they have.
 - `objection(zoom:)` tells when a crossfade suits a change better, for example when only colors change or a pattern is too fine to follow.
-- Keep one `TravelReader`. It draws each new symbol once on the main thread, one at a time, and does the rest in the background. A pattern it has seen before takes a few milliseconds.
+- Keep one `TravelReader` per drawing environment. It captures SwiftUI in short turns on the main thread and finishes reading the artwork on workers. It checks an identified drawing's key, symbol, variant, placement tint and color scheme before skipping capture. Views without a key are still compared by their rendered pixels. Cancel an obsolete read to stop scheduling more work.
 - `scene(of:)` returns `nil` for artwork that only makes sense in place: connected symbols, Fit, mosaics, masked or clipped regions, and more than 1,500 shapes in one repeat.
 
 ### Exporting

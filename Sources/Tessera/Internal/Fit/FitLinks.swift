@@ -149,10 +149,15 @@ struct FitLinks {
         distance: distance,
       ))
     }
+    let acrossSamples = field.crossingsAcross, downSamples = field.crossingsDown
     for row in 0..<rows {
-      for column in 0..<columns {
-        let sample = row * columns + column
-        let across = field.crossingsAcross[sample], down = field.crossingsDown[sample]
+      guard !field.isCancelled else { return [] }
+
+      let start = row * columns
+      var column = 0
+      while column < columns {
+        let sample = start + column
+        let across = acrossSamples[sample], down = downSamples[sample]
         if across < .infinity {
           let next = column + 1 == columns ? sample + 1 - columns : sample + 1
           add(sample, next, across, column: column, row: row, isAcross: true)
@@ -160,6 +165,7 @@ struct FitLinks {
         if down < .infinity {
           add(sample, row + 1 == rows ? column : sample + columns, down, column: column, row: row, isAcross: false)
         }
+        column += 1
       }
     }
 
@@ -175,8 +181,11 @@ struct FitLinks {
       count: keys.count,
     )
     for crossing in crossings {
-      let softness = sample * 0.7 + closest[crossing.pair] * 0.07
-      let weight = exp(-(crossing.distance - closest[crossing.pair]) / softness)
+      // Distance is signed inside overlapping ink. Only open space widens
+      // the blend. The nearest point always weighs one and the rest at most one.
+      let nearest = closest[crossing.pair]
+      let softness = sample * 0.7 + max(0, nearest) * 0.07
+      let weight = exp(-(crossing.distance - nearest) / softness)
       spots[crossing.pair].x += crossing.point.x * weight
       spots[crossing.pair].y += crossing.point.y * weight
       spots[crossing.pair].distance += crossing.distance * weight
@@ -249,7 +258,7 @@ struct FitLinks {
   }
 
   func halves(_ style: Style) -> [Half] {
-    var curves = links.concurrentMap { link -> (link: Link, curve: Curve)? in
+    var curves = links.concurrentMap(preparation: field.preparation) { link -> (link: Link, curve: Curve)? in
       let first = field.placements[link.first], second = field.placements[link.second]
       func far(_ point: CGPoint) -> CGPoint? {
         second.closestInk(to: CGPoint(x: point.x - link.offset.width, y: point.y - link.offset.height))
@@ -280,10 +289,12 @@ struct FitLinks {
       link.strength *= min(1, max(0, curve.length / style.width - 0.35) / 0.3)
       return link.strength > 0 ? (link, curve) : nil
     }.compactMap(\.self)
+    guard !field.isCancelled else { return [] }
+
     untangle(&curves, width: style.width)
     settle(&curves, link: \.link, length: \.curve.length)
     for index in curves.indices { curves[index].link.strength *= curves[index].link.share }
-    return curves.filter { $0.link.strength > 0.3 }.concurrentMap { link, curve in
+    return curves.filter { $0.link.strength > 0.3 }.concurrentMap(preparation: field.preparation) { link, curve in
       let width = min(style.width * link.strength, link.room * 0.85 / style.link.breadth)
       return [true, false].map { isFirst in
         let index = isFirst ? link.first : link.second, offset = isFirst ? .zero : link.offset
@@ -577,19 +588,25 @@ struct FitLinks {
 
 private extension Array {
   /// Busy patterns have thousands of links, and none needs to know another while its shape's edge is followed.
-  func concurrentMap<Result>(_ transform: (Element) -> Result) -> [Result] {
-    let batches = Swift.min(24, (count + 15) / 16)
+  func concurrentMap<Result>(preparation: FitField.Preparation?, _ transform: (Element) -> Result) -> [Result] {
+    guard preparation?.isCancelled != true else { return [] }
+
+    // Keep preparation batches short even in very dense patterns so a superseded request can stop.
+    let groups = (count + 15) / 16
+    let batches = preparation == nil ? Swift.min(24, groups) : groups
     guard batches > 1 else { return map(transform) }
 
     var parts = [[Result]](repeating: [], count: batches)
     parts.withUnsafeMutableBufferPointer { parts in
       nonisolated(unsafe) let parts = parts, elements = self, transform = transform
       DispatchQueue.concurrentPerform(iterations: batches) { batch in
+        guard preparation?.isCancelled != true else { return }
+
         let range = elements.count * batch / batches..<elements.count * (batch + 1) / batches
         parts[batch] = elements[range].map(transform)
       }
     }
-    return parts.flatMap(\.self)
+    return preparation?.isCancelled == true ? [] : parts.flatMap(\.self)
   }
 }
 

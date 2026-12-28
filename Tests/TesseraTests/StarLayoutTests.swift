@@ -41,6 +41,28 @@ struct StarLayoutTests {
     }
   }
 
+  @Test(arguments: LatticeStar.allCases)
+  func `rhombs choose the same center across the seam and keep the first in a tie`(star: LatticeStar) throws {
+    let size = CGSize(width: 746.25, height: 482.5)
+    let layout = try #require(StarLayout(star, in: size, edge: 24, shift: 0.317, seed: 5, wraps: true))
+    let centers = layout.sites.filter { $0.kind == 0 }
+    #expect(!centers.isEmpty)
+    for rhomb in layout.sites where rhomb.kind > 0 {
+      var nearest = CGFloat.infinity, winner = 0
+      for (index, center) in centers.enumerated() {
+        let x = (rhomb.position.x - center.position.x).remainder(dividingBy: size.width) / layout.edge.width
+        let y = (rhomb.position.y - center.position.y).remainder(dividingBy: size.height) / layout.edge.height
+        let distance = x * x + y * y
+        if distance < nearest - 1e-9 {
+          nearest = distance
+          winner = index
+        }
+      }
+      #expect(rhomb.star == winner)
+      #expect(abs(rhomb.distance - nearest.squareRoot()) < 1e-8)
+    }
+  }
+
   @Test(arguments: LatticeStar.allCases, [true, false])
   func `a full shift returns to the start`(star: LatticeStar, wraps: Bool) throws {
     let size = CGSize(width: 512, height: 512)
@@ -150,8 +172,8 @@ struct StarLayoutTests {
     #expect(zip(shapes(0), shapes(0.5)).contains { way($0, $1) > 20 })
   }
 
-  @Test(arguments: LatticeStar.allCases)
-  func `a scrubbed loop settles on the layout of the pattern`(star: LatticeStar) async throws {
+  @Test(arguments: LatticeStar.allCases, [true, false])
+  func `a scrubbed loop settles on the layout of the pattern`(star: LatticeStar, wraps: Bool) async throws {
     let symbols = [CGSize(width: 40, height: 40), .init(width: 14, height: 40), .init(width: 40, height: 22)]
       .map { size in
         TesseraSymbol(approximateSize: size) { Ellipse().frame(width: size.width, height: size.height) }
@@ -159,10 +181,20 @@ struct StarLayoutTests {
     var pattern = Pattern(symbols: symbols, placement: .lattice(
       .star(star, shift: 0.3), columns: 9, rows: 9, rotation: .fixed(.zero), symbolOrder: .spots, seed: 4,
     ))
-    let mode = Mode.tile(size: CGSize(width: 512, height: 512))
+    let size = CGSize(width: 512.5, height: 387.25)
+    let mode: Mode = wraps ? .tile(size: size) : .canvas(size: size)
     let loop = try #require(try await TesseraShiftLoop(
       pattern: pattern, mode: mode, seed: .fixed(4), scrubbing: .base,
     ))
+    // A client can land between the stops, including either side of the loop seam.
+    for time in [0.0025, 0.9975] {
+      let frame = loop.snapshot(at: time, settled: 1).renderModel.basePlacements
+      #expect(!frame.isEmpty)
+      #expect(frame.allSatisfy {
+        $0.scale.isFinite && $0.rotationRadians.isFinite && $0.opacity.isFinite
+          && $0.morphProgress.isFinite && $0.colorProgress.isFinite
+      })
+    }
     for shift in [0, 0.01, 0.3, 0.47, 0.99, 1] {
       let settled = loop.snapshot(at: shift, settled: 1).renderModel.basePlacements
       pattern.placement.shift = shift
@@ -171,8 +203,9 @@ struct StarLayoutTests {
       #expect(settled.count == placed.count)
       for shape in placed {
         let match = settled.contains { other in
-          let x = Double(other.position.x - shape.position.x).remainder(dividingBy: 512)
-          let y = Double(other.position.y - shape.position.y).remainder(dividingBy: 512)
+          let dx = other.position.x - shape.position.x, dy = other.position.y - shape.position.y
+          let x = wraps ? dx.remainder(dividingBy: size.width) : dx
+          let y = wraps ? dy.remainder(dividingBy: size.height) : dy
           let turn = (other.rotationRadians - shape.rotationRadians).remainder(dividingBy: 2 * .pi)
           return other.renderSymbolId == shape.renderSymbolId && other.occurrenceIndex == shape
             .occurrenceIndex && hypot(
@@ -184,6 +217,40 @@ struct StarLayoutTests {
         #expect(match, "\(star) at \(shift)")
       }
     }
+  }
+
+  @Test
+  func `moving layouts respect the same masks, pins and attachments as a new snapshot`() async throws {
+    let host = TesseraSymbol(approximateSize: .init(width: 24, height: 24)) { Circle().frame(width: 24, height: 24) }
+      .withAnchors([SymbolAnchor(role: "center", position: .zero, maxRadius: 6)])
+    let accent = TesseraSymbol(approximateSize: .init(width: 6, height: 6)) { Circle().frame(width: 6, height: 6) }
+    let mask = TesseraSymbol(approximateSize: .init(width: 92, height: 92)) { Circle().frame(width: 92, height: 92) }
+    let pin = TesseraPinnedSymbol(position: .absolute(CGPoint(x: 86, y: 113)),
+                                  collisionShape: .circle(center: .zero, radius: 25)) {
+      Circle().frame(width: 50, height: 50)
+    }
+    let pattern = Pattern(
+      symbols: [host], placement: .lattice(.star(.eight), columns: 12, rows: 10, seed: 3),
+      mosaics: [Mosaic(mask: MosaicMask(symbol: mask), symbols: [accent], placement: .grid(columns: 3, rows: 3))],
+      additionalLayers: [
+        PatternLayer(symbols: [accent], placement: .organic(), interaction: .attachToAnchors(role: "center")),
+      ],
+    )
+    func snapshot(_ pattern: TesseraCore.Pattern) async throws -> TesseraSnapshot {
+      try await TesseraRenderer(pattern).makeSnapshot(
+        mode: .canvas(size: CGSize(width: 416, height: 333)), seed: .fixed(6), pinnedSymbols: [pin],
+      )
+    }
+    let start = try await snapshot(pattern)
+    let region = MosaicPlacementPlanner.FixedRegion(start, pattern: pattern, pins: [pin])
+    let moved = pattern.shifting(.base, to: 0.73)
+    let layout = try await region.layout(for: moved)
+    let expected = try await snapshot(moved).renderModel
+    #expect(!layout.base.isEmpty)
+    #expect(layout.base != start.renderModel.basePlacements)
+    #expect(layout.base == expected.basePlacements)
+    #expect(layout.layers.first?.placements.isEmpty == false)
+    #expect(layout.layers.map(\.placements) == expected.additionalLayers.map(\.placements))
   }
 
   @Test

@@ -10,6 +10,85 @@ import Testing
 struct ArtworkRecorderTests {
   private func framed(_ view: some View) -> some View { view.frame(width: 100, height: 100) }
 
+  @Test func `the proof checks displaced edges both ways and counts a missing pixel only once`() {
+    let center = 4 * 4
+    var a = [UInt8](repeating: 0, count: 3 * 3 * 4)
+    for index in 0..<9 {
+      a[index * 4 + 3] = 255
+    }
+    a[center] = 150
+    var b = a
+    func matches(_ a: [UInt8], _ b: [UInt8]) -> Bool {
+      ArtworkRecorder.matches(a, b, width: 3, height: 3, tolerance: 0)
+    }
+    b[center] = 110
+    #expect(matches(a, b))
+    b[center] -= 1
+    #expect(!matches(a, b))
+    #expect(!matches(b, a))
+    // Either diagonal can supply the high sample. The other image already has a sufficiently low neighbor.
+    b[0] = 110
+    #expect(matches(a, b))
+    #expect(matches(b, a))
+    b[0] = 109
+    #expect(!matches(a, b))
+    b[8 * 4] = 110
+    #expect(matches(a, b))
+    for index in 0..<9 {
+      a[index * 4] = 150
+    }
+    #expect(!matches(a, b))
+    #expect(!matches(b, a))
+
+    var clear = [UInt8](repeating: 0, count: 4 * 3 * 4)
+    clear[7] = 255 // The outermost row doesn't count.
+    var ink = clear
+    ink[20] = 235
+    ink[21] = 190
+    ink[23] = 255
+    ink[27] = 8
+    #expect(!ArtworkRecorder.matches(clear, ink, width: 4, height: 3, tolerance: 0.5))
+    ink[27] = 9
+    #expect(ArtworkRecorder.matches(clear, ink, width: 4, height: 3, tolerance: 0.5))
+    #expect(!ArtworkRecorder.matches(ink, clear, width: 4, height: 3, tolerance: 0.49))
+  }
+
+  @Test func `prepared traces capture once and can be read from a worker`() async throws {
+    let view = framed(Circle().fill(.primary).overlay(Rectangle().stroke(.purple, lineWidth: 3)))
+    let expected = try #require(VectorGraphic(tracing: view, colorScheme: .dark))
+    let read = VectorGraphic.prepareTrace(of: view, colorScheme: .dark)
+    await withTaskGroup(of: VectorGraphic?.self) { group in
+      for _ in 0..<4 { group.addTask { read() } }
+      for await result in group { #expect(result == expected) }
+    }
+    #expect(read() == expected)
+  }
+
+  @Test
+  func `Fit previews keep the padding and ink of fractional and intrinsically sized views`() throws {
+    let views = [
+      AnyView(Circle().fill(.blue).frame(width: 35.25, height: 47.5).offset(x: 2)),
+      AnyView(Text(verbatim: "Räg & b").font(.system(size: 23)).fixedSize()),
+      AnyView(Image(systemName: "leaf.fill").font(.system(size: 71))),
+    ]
+    for view in views {
+      let expected = try #require(ArtworkRecorder.picture(of: view, longestSide: 128.5))
+      let preview = try #require(ArtworkRecorder.previewPicture(of: view, longestSide: 128.5))
+      #expect(preview.size == expected.size)
+      let a = expected.image, b = preview.image
+      try #require(a.width == b.width && a.height == b.height && a.bitsPerPixel == b.bitsPerPixel)
+      let original = try #require(a.dataProvider?.data) as Data
+      let reused = try #require(b.dataProvider?.data) as Data
+      let bytes = a.width * a.bitsPerPixel / 8
+      // Row alignment bytes are outside the artwork.
+      let matches = (0..<a.height).allSatisfy { row in
+        let x = row * a.bytesPerRow, y = row * b.bytesPerRow
+        return original[x..<(x + bytes)] == reused[y..<(y + bytes)]
+      }
+      #expect(matches)
+    }
+  }
+
   @Test
   func `Records fills, lines, gradients, blending and letters`() {
     let ring = Circle().stroke(.blue, style: .init(lineWidth: 6, lineCap: .round, dash: [10, 12])).padding(5)

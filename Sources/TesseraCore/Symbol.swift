@@ -145,6 +145,21 @@ public typealias SymbolChoiceStrategy = TesseraSymbolChoiceStrategy
 /// Primary symbol API alias.
 public typealias Symbol = TesseraSymbol
 
+/// An existing, unmodified bitmap displayed centered at its natural size in points.
+/// Supply the same pixels as a decorative resizable image in a fixed frame.
+/// Keep effects, labels and other views in the regular symbol builder.
+public struct TesseraSymbolImage: Sendable {
+  public let image: CGImage
+  public let size: CGSize
+  public let opacity: Double
+
+  public init(_ image: CGImage, size: CGSize, opacity: Double = 1) {
+    self.image = image
+    self.size = size
+    self.opacity = opacity
+  }
+}
+
 /// Describes a drawable symbol that can appear inside a tessera tile.
 public struct TesseraSymbol: Identifiable, @unchecked Sendable {
   /// Stable identity for the symbol.
@@ -179,6 +194,40 @@ public struct TesseraSymbol: Identifiable, @unchecked Sendable {
   public var anchors: [SymbolAnchor] = []
 
   package var variantArtwork: (@MainActor (SymbolPlacementContext) -> TesseraArtwork)?
+  package var imageProvider: (@MainActor (SymbolPlacementContext, CGFloat) -> TesseraSymbolImage?)?
+
+  /// Offer a ready image for snapshot views that request one. The second argument is
+  /// the requested pixels per symbol point. Return nil to keep the normal view.
+  /// Vector symbols always draw their own graphic for each placement.
+  public func providingImage(
+    _ image: @escaping @MainActor (SymbolPlacementContext, CGFloat) -> TesseraSymbolImage?,
+  ) -> Self {
+    var copy = self
+    copy.imageProvider = image
+    return copy
+  }
+
+  package var artworkNaturalSize: (@MainActor (SymbolPlacementContext) -> CGSize?)?
+  package var artworkKey: (@MainActor (SymbolPlacementContext) -> any Hashable & Sendable)?
+
+  /// Share a drawing across Fit measurements and animated journeys. Return a small, immutable
+  /// description of everything that determines the view's size and pixels, including its
+  /// colors and any placement inputs it uses. Tessera also checks the symbol ID and variant.
+  ///
+  /// Leave this unset for views whose drawing can change independently of those inputs.
+  /// Vector symbols are measured directly and do not use this key.
+  ///
+  /// If the view has a fixed layout, `naturalSize` can supply its exact unpadded SwiftUI size
+  /// in points for new recordings. Include this size in the key. Return `nil` for automatic measurement.
+  public func cachingArtwork(
+    naturalSize: (@MainActor (SymbolPlacementContext) -> CGSize?)? = nil,
+    by key: @escaping @MainActor (SymbolPlacementContext) -> some Hashable & Sendable,
+  ) -> Self {
+    var copy = self
+    copy.artworkNaturalSize = naturalSize
+    copy.artworkKey = { key($0) }
+    return copy
+  }
 
   /// Optional pure-Sendable vector Scene IR (Phase 5) for unquantized rendering & native SVG/PDF export.
   package var vectorBuilder: (@Sendable (SymbolPlacementContext) -> VectorGraphic)?
@@ -423,13 +472,8 @@ public struct TesseraSymbol: Identifiable, @unchecked Sendable {
     builder()
   }
 
-  @ViewBuilder
   package func makeView(context: SymbolPlacementContext) -> some View {
-    if let contextualBuilder {
-      contextualBuilder(context)
-    } else {
-      builder()
-    }
+    contextualBuilder?(context) ?? builder()
   }
 }
 

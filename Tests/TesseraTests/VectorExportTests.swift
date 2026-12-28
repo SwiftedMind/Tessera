@@ -11,6 +11,32 @@ import Testing
 struct VectorExportTests {
   private let size = CGSize(width: 200, height: 200)
 
+  @Test func `recorded paths remain values across source edits command edits and coding`() throws {
+    let original = CGMutablePath()
+    for index in 0..<18 {
+      original.addEllipse(in: CGRect(x: 1.5 + Double(index), y: 2, width: 18.5, height: 27))
+    }
+    let recorded = VectorGraphic.VectorPath(cgPath: original)
+    original.addRect(CGRect(x: 120, y: 80, width: 22, height: 34))
+    let rebuilt = VectorGraphic.VectorPath(commands: recorded.commands)
+    let data = try JSONEncoder().encode(recorded)
+    let decoded = try JSONDecoder().decode(VectorGraphic.VectorPath.self, from: data)
+    #expect(Set([recorded, rebuilt, decoded]).count == 1)
+    #expect(recorded.makeCGPath() == rebuilt.makeCGPath())
+    #expect(recorded.makeSwiftUIPath().cgPath == decoded.makeCGPath())
+
+    var changed = recorded
+    changed.commands.append(.moveTo(CGPoint(x: -10, y: -10)))
+    changed.commands.append(.lineTo(CGPoint(x: 105, y: 110)))
+    #expect(changed.makeCGPath().boundingBoxOfPath.maxY == 110)
+    #expect(changed.makeSwiftUIPath().boundingRect.minX == -10)
+    #expect(recorded.makeCGPath() == decoded.makeCGPath())
+
+    let empty = VectorGraphic.VectorPath(commands: Array(repeating: .close, count: 100))
+    #expect(empty.makeCGPath().isEmpty)
+    #expect(empty.makeCGPath().isEmpty)
+  }
+
   private func symbol(_ view: some View) -> TesseraSymbol {
     TesseraSymbol(allowedRotationRange: .zero ... .zero, collisionShape: .circle(center: .zero, radius: 20)) {
       view.frame(width: 40, height: 40)

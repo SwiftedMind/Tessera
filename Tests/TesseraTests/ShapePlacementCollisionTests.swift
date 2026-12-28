@@ -176,3 +176,62 @@ import Testing
   #expect(diagnostics.circleFastPathChecks == 1)
   #expect(diagnostics.polygonChecks == 0)
 }
+
+/// The top and bottom vertices miss the contact. Only the flat side reaches the gap, across the seam.
+@Test(arguments: [CGFloat(1.5), -1.5])
+func `A cutout at the spacing limit touches its wrapped neighbor, even at negative scale`(scale: CGFloat) {
+  let shape = CollisionShape.centeredPolygon(points: [
+    CGPoint(x: 0, y: -2), CGPoint(x: 3, y: -1), CGPoint(x: 3, y: 1),
+    CGPoint(x: 0, y: 2), CGPoint(x: -3, y: 1), CGPoint(x: -3, y: -1),
+  ])
+  let polygons = CollisionMath.polygons(for: shape)
+  let placed = CollisionTransform(position: CGPoint(x: 94, y: 0), rotation: 0, scale: 1)
+  let offset = CGPoint(x: -100, y: 0)
+  guard case let .polygons(_, _, _, _, pieces) = CollisionMath.prepareWorldGeometry(
+    for: shape, transform: placed, polygons: polygons,
+  ) else {
+    Issue.record("Expected polygon geometry")
+    return
+  }
+
+  let axisX = CGVector(dx: 1, dy: 0), axisY = CGVector(dx: 0, dy: 1)
+  for x in [CGFloat(1.875), 2, 2.125] {
+    let candidate = CollisionTransform(position: CGPoint(x: x, y: 0), rotation: 0, scale: scale)
+    let basis = CollisionTransformBasis(transform: candidate)
+    let touches = x <= 2
+    #expect(CollisionMath.localPolygonsIntersectWorldPolygons(
+      localPolygonsA: polygons, basisA: basis, worldPolygonsB: pieces, offsetB: offset, buffer: 0.5,
+    ) == touches)
+    #expect(CollisionMath.obbIntersectsWorldPolygons(
+      obbCenter: candidate.position, axisX: axisX, axisY: axisY, halfWidth: 4.5, halfHeight: 3,
+      worldPolygons: pieces, offsetB: offset, buffer: 0.5,
+    ) == touches)
+    #expect(CollisionMath.localPolygonsIntersectOBB(
+      localPolygonsA: polygons, basisA: basis, obbCenter: CGPoint(x: -6, y: 0),
+      axisX: axisX, axisY: axisY, halfWidth: 3, halfHeight: 2, buffer: 0.5,
+    ) == touches)
+  }
+}
+
+/// At 6.2 the horizontal gap exceeds the spacing, but the tilted edge projections still overlap.
+@Test func `Rotated cutouts measure spacing on their own edges`() {
+  let shape = CollisionShape.centeredPolygon(points: [
+    CGPoint(x: -3, y: -1), CGPoint(x: 3, y: -1), CGPoint(x: 3, y: 1), CGPoint(x: -3, y: 1),
+  ])
+  let polygons = CollisionMath.polygons(for: shape)
+  let placed = CollisionTransform(position: .zero, rotation: .pi / 4, scale: 1)
+  guard case let .polygons(_, _, _, _, pieces) = CollisionMath.prepareWorldGeometry(
+    for: shape, transform: placed, polygons: polygons,
+  ) else {
+    Issue.record("Expected polygon geometry")
+    return
+  }
+
+  for x in [CGFloat(6.2), 6.25] {
+    let candidate = CollisionTransform(position: CGPoint(x: x, y: 2.7), rotation: .pi / 4, scale: 1)
+    #expect(CollisionMath.localPolygonsIntersectWorldPolygons(
+      localPolygonsA: polygons, basisA: CollisionTransformBasis(transform: candidate),
+      worldPolygonsB: pieces, buffer: 0.5,
+    ) == (x == 6.2))
+  }
+}

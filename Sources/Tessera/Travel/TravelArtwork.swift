@@ -113,6 +113,22 @@ final class TravelArtwork: Sendable {
     }
   }
 
+  /// Approximate retained storage for the reader, including the two outlines
+  /// interpolated during a journey. Count only when a drawing enters the cache.
+  var estimatedBytes: Int {
+    var bytes = profile.capacity * MemoryLayout<Double>.stride + signature.capacity * MemoryLayout<SIMD4<Double>>.stride
+    if let image = picture?.image { bytes += image.bytesPerRow * image.height }
+    for pieces in [parts, denseParts, gathered] {
+      bytes += pieces.capacity * MemoryLayout<Part>.stride
+      for piece in pieces {
+        bytes += (piece.shade?.stops.capacity ?? 0) * MemoryLayout<TravelShade.Stop>.stride
+        bytes += piece.rings.capacity * MemoryLayout<[Point]>.stride
+        for ring in piece.rings { bytes += ring.capacity * MemoryLayout<Point>.stride }
+      }
+    }
+    return bytes
+  }
+
   // MARK: - Gathering
 
   /// What to draw when the artwork has gathered by `share`, from 0 to 1. Both ends are exact.
@@ -238,39 +254,39 @@ final class TravelArtwork: Sendable {
   /// Which turns and mirror images look the same.
   private static func symmetry(of parts: [Part]) -> (turns: Int, mirrorTurn: Double?) {
     let samples = parts.map { part in part.rings.flatMap { TravelOutlines.resample($0, count: 24) } }
-    lazy var coverings = TravelOutlines.coverings(parts)
+    let byInk = Dictionary(grouping: parts.indices) { parts[$0].color }
     func matches(_ map: (Point) -> Point) -> Bool {
-      func hasSameInk(_ index: Int, _ other: Part) -> Bool {
-        guard parts[index].color == other.color else { return false }
+      func hasSameShade(_ index: Int, _ other: Part) -> Bool {
         guard let shade = parts[index].shade, let second = other.shade else {
           return parts[index].shade == other.shade
         }
 
         return shade.looksLike(second, after: map)
       }
+      var images: [Int?] = []
       for (index, part) in samples.enumerated() {
+        let options = byInk[parts[index].color, default: []].filter { hasSameShade(index, parts[$0]) }
+        var previous: Int?
+        var split = false
         for sample in part {
           let moved = map(sample)
-          // Any part of the same color may take over.
-          let isFound = parts.contains { other in
-            hasSameInk(index, other) && other.rings.contains { TravelOutlines.isNear($0, moved, 0.02) }
-          }
-          if !isFound { return false }
-        }
-      }
-      // Where two inks lie on each other, the same one has to stay on top.
-      func image(of index: Int) -> Int? {
-        parts.indices.first { other in
-          hasSameInk(index, parts[other]) && samples[index].allSatisfy { sample in
-            parts[other].rings.contains { TravelOutlines.isNear($0, map(sample), 0.02) }
-          }
-        }
-      }
-      return coverings.allSatisfy { below, above in
-        guard let first = image(of: below), let second = image(of: above) else { return false }
+          // Any part of the same color may take over. Neighboring samples usually stay on one piece.
+          if let previous, TravelOutlines.isNear(parts[previous].rings, moved) { continue }
 
-        return first < second
+          guard let found = options.first(where: { TravelOutlines.isNear(parts[$0].rings, moved) })
+          else { return false }
+
+          if previous != nil { split = true }
+          previous = found
+        }
+        // When the first matching piece held every sample, it already won the ordered search.
+        // Otherwise one piece may still hold the whole outline, even if its neighbors helped.
+        if split || previous == nil {
+          previous = options.first { other in part.allSatisfy { TravelOutlines.isNear(parts[other].rings, map($0)) } }
+        }
+        images.append(previous)
       }
+      return TravelOutlines.keepsOrder(parts, images: images)
     }
     func rotation(_ angle: Double) -> (Point) -> Point {
       let c = cos(angle), s = sin(angle)

@@ -1,3 +1,24 @@
+## [6.4.0]
+
+### Added
+- `adjustingPlacements` on `makeSnapshot` and `makeSnapshotEvents` applies edits before Fit runs. Choose `.base` to let later layers respond to the edits, or `.all` to edit the finished arrangement.
+- Live canvases and previews can share a bounded `TesseraRenderer.FitMeasurements` store. Opt individual symbols and pins into reuse by Fit and `TravelReader` with `cachingArtwork(naturalSize:by:)`. Use `beforePreviewBatch` to give interactive drawing priority.
+- `preparingArtwork` on both snapshot methods lets clients prepare the resolved variants and pins before Fit records them.
+- `TesseraSnapshot.hasFit` identifies edits that need new tiles. `replayingBasePlacements` applies replacements, copies and moves in one Fit pass.
+- Live canvases and previews can draw existing bitmaps directly with `providingImage` and `TesseraSnapshotView.usingSymbolImages(at:)`. Each missing image falls back to its original view.
+- `VectorGraphic.prepareTrace(of:colorScheme:)` captures a SwiftUI view and lets a worker read its paths and colors.
+
+### Changed
+- Fit measures drawings while the next view renders and stops work on canceled snapshots sooner. Related renders reuse matching outlines, distance samples and organic layouts. Moving placements measures borders and tile bounds together. New inks still come from the current drawing.
+- A canvas resolves its active symbols once per layout and skips unused copies when drawing. Placements already in drawing order skip sorting.
+- Star layouts reuse measurements across matching spots. Shift prepares independent steps in parallel, keeps just the moving placements and searches nearby spots across tile edges. A live loop can share the canvas’s `fitMeasurements`.
+- Traveling shapes limit simultaneous recordings and finish writing paths on workers. Artwork comparison and symmetry checks skip redundant edge and overlap tests.
+
+### Fixed
+- Shift keeps a valid drawing when a control settles exactly halfway between two steps.
+- Connect keeps links between open neighbors when other shapes overlap. Deep overlaps could send a link to the far edge of the pattern or crash the renderer.
+- Moving a shape owned by a nested grid preserves its clipping mask on later layers. Fit retains the right artwork when a placement changes variant.
+
 ## [6.3.0]
 
 ### Added

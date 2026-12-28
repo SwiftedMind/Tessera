@@ -529,6 +529,43 @@ struct SnapshotLayerDrawing {
   private(set) var adaptations: VariantArtwork?
   /// Whether a motion colors shapes by their place. Variants then stand for colors instead of taking turns.
   private var colorMoves = false
+
+  /// Keep SwiftUI's identity stable while using a small tag local to the canvas.
+  /// Indexes point into the corresponding symbols, variants and pins of this drawing.
+  struct CanvasSymbol: Identifiable {
+    let id: SnapshotRenderSymbolKey
+    let index: Int
+    let tag: Int
+  }
+
+  private(set) var canvasSymbols: [CanvasSymbol] = []
+
+  /// A repeat can inherit unused variants, and a motion prepares every step for its
+  /// pictures. Keep those contexts even when the canvas can skip their views.
+  private mutating func prepareCanvasSymbols(checkVariants: Bool) {
+    var used: Set<SnapshotRenderSymbolKey> = []
+    if checkVariants, !variants.isEmpty {
+      used.reserveCapacity(min(variants.count, placements.count))
+      for placement in placements {
+        guard let bucket = variantBucket(for: placement) else { continue }
+
+        used.insert(.generatedVariant(placement.renderSymbolId, bucket))
+      }
+    }
+
+    canvasSymbols = []
+    canvasSymbols.reserveCapacity(artwork.count + min(variants.count, placements.count) + pinnedSymbols.count)
+    for (index, symbol) in symbols.enumerated() where !symbol.isInstanceAware && artwork[symbol.id] != nil {
+      canvasSymbols.append(CanvasSymbol(id: .generated(symbol.id), index: index, tag: canvasSymbols.count))
+    }
+    for (index, variant) in variants.enumerated() where !checkVariants || used.contains(variant.id) {
+      canvasSymbols.append(CanvasSymbol(id: variant.id, index: index, tag: canvasSymbols.count))
+    }
+    for (index, pin) in pinnedSymbols.enumerated() {
+      canvasSymbols.append(CanvasSymbol(id: .pinned(pin.id), index: index, tag: canvasSymbols.count))
+    }
+  }
+
   /// Variants belong to this immutable drawing. Only a destination using connected ink
   /// pays for resolving the additional style, and it does so once per used bucket.
   @MainActor final class VariantArtwork {
@@ -665,6 +702,7 @@ struct SnapshotLayerDrawing {
     adaptations = symbols.contains { $0.variantArtwork != nil } ? VariantArtwork() : nil
     variants = variantCounts.isEmpty
       ? [] : Self.buildResolvedSymbolVariants(symbols: symbols, placements: known + placements)
+    prepareCanvasSymbols(checkVariants: !known.isEmpty)
   }
 
   struct ResolvedSymbolVariant: Identifiable {
@@ -781,6 +819,9 @@ struct SnapshotLayerDrawing {
           return ResolvedSymbolVariant(symbol: symbol, bucket: bucket, context: context)
         }
       }
+      // Only scan a moving layer when it has fewer placements than variants.
+      // Dense frames can show every step and should not walk all placements again.
+      prepareCanvasSymbols(checkVariants: variants.count > placements.count)
     } else {
       for index in variants.indices { variants[index].context.time = time }
     }
@@ -819,6 +860,25 @@ struct SnapshotLayerDrawing {
   }
 }
 
+private struct ResolvedPicture {
+  let image: GraphicsContext.ResolvedImage
+  let size: CGSize
+  let frame: CGRect
+  let imageOpacity: Double?
+
+  func draw(in placement: GraphicsContext) {
+    // The collision overlay uses the same placement, without the image's origin or opacity.
+    var context = placement
+    if let imageOpacity {
+      // Keep the original center in the transform. Rounding it into the
+      // destination rectangle can move an edge after rotation or mirroring.
+      context.translateBy(x: -size.width / 2, y: -size.height / 2)
+      context.opacity *= imageOpacity
+    }
+    context.draw(image, in: frame)
+  }
+}
+
 /// Draws generated symbol placements for one render layer.
 struct SnapshotPlacementCanvasView: View {
   let drawing: SnapshotLayerDrawing
@@ -843,7 +903,6 @@ struct SnapshotPlacementCanvasView: View {
     let placements = drawing.placements
     let pinnedSymbols = drawing.pinnedSymbols
     let orderedRenderEntries = drawing.entries
-    let resolvedInstanceVariants = drawing.variants
     let overlayShapesBySymbolID: [UUID: CollisionOverlayShape] = showsCollisionShapes
       ? symbols.reduce(into: [:]) { cache, symbol in
         cache[symbol.id] = CollisionOverlayShape(collisionShape: symbol.collisionShape)
@@ -868,7 +927,13 @@ struct SnapshotPlacementCanvasView: View {
         },
       )
 
-    Canvas(
+    let canvasSymbols: [SnapshotLayerDrawing.CanvasSymbol] = if let pictures, !pictures.pictures.isEmpty {
+      drawing.canvasSymbols.filter { pictures.pictures[$0.id] == nil }
+    } else {
+      drawing.canvasSymbols
+    }
+
+    return Canvas(
       opaque: false,
       colorMode: .nonLinear,
       rendersAsynchronously: rendersAsynchronously,
@@ -887,27 +952,15 @@ struct SnapshotPlacementCanvasView: View {
 
       // Resolve each unique picture and SwiftUI symbol (or active variant bucket) once before the draw loop.
       let picturesByKey = (pictures?.pictures ?? [:]).mapValues {
-        (image: context.resolve(Image(decorative: $0.image, scale: 1)), size: $0.size, frame: $0.frame)
+        ResolvedPicture(
+          image: context.resolve(Image(decorative: $0.image, scale: 1)), size: $0.size, frame: $0.frame,
+          imageOpacity: $0.imageOpacity,
+        )
       }
       var resolvedSymbolsByKey: [SnapshotRenderSymbolKey: GraphicsContext.ResolvedSymbol] = [:]
-      resolvedSymbolsByKey.reserveCapacity(symbols.count + resolvedInstanceVariants.count + pinnedSymbols.count)
-      for symbol in symbols where symbol.isInstanceAware == false {
-        let key = SnapshotRenderSymbolKey.generated(symbol.id)
-        if let resolved = context.resolveSymbol(id: key) {
-          resolvedSymbolsByKey[key] = resolved
-        }
-      }
-      for variant in resolvedInstanceVariants {
-        let key = SnapshotRenderSymbolKey.generatedVariant(variant.symbol.id, variant.bucket)
-        if let resolved = context.resolveSymbol(id: key) {
-          resolvedSymbolsByKey[key] = resolved
-        }
-      }
-      for pinnedSymbol in pinnedSymbols {
-        let key = SnapshotRenderSymbolKey.pinned(pinnedSymbol.id)
-        if let resolved = context.resolveSymbol(id: key) {
-          resolvedSymbolsByKey[key] = resolved
-        }
+      resolvedSymbolsByKey.reserveCapacity(canvasSymbols.count)
+      for symbol in canvasSymbols {
+        resolvedSymbolsByKey[symbol.id] = context.resolveSymbol(id: symbol.tag)
       }
 
       if let composition {
@@ -998,7 +1051,7 @@ struct SnapshotPlacementCanvasView: View {
             )
             if let tint = placedSymbol.tint { symbolContext.applyPlacementTint(tint) }
             if let picture {
-              symbolContext.draw(picture.image, in: picture.frame)
+              picture.draw(in: symbolContext)
             } else if let vectorSym {
               if let graphic = vectorSym.resolvedVectorGraphic(for: placedSymbol.context(in: drawSize)) {
                 graphic.draw(in: &symbolContext)
@@ -1044,7 +1097,7 @@ struct SnapshotPlacementCanvasView: View {
             symbolContext.rotate(by: pinnedSymbol.rotation)
             symbolContext.scaleBy(x: pinnedSymbol.scale, y: pinnedSymbol.scale)
             if let picture {
-              symbolContext.draw(picture.image, in: picture.frame)
+              picture.draw(in: symbolContext)
             } else if let symbol {
               symbolContext.draw(symbol, at: .zero, anchor: .center)
             }
@@ -1057,27 +1110,8 @@ struct SnapshotPlacementCanvasView: View {
         }
       }
     } symbols: {
-      ForEach(symbols.filter { !$0.isInstanceAware && pictures?.pictures[.generated($0.id)] == nil }) { symbol in
-        renderableSymbolView(
-          for: symbol,
-          isHighlighted: highlightedRenderSymbolIDs.contains(symbol.id),
-        )
-        .tag(SnapshotRenderSymbolKey.generated(symbol.id))
-      }
-      ForEach(resolvedInstanceVariants.filter { pictures?.pictures[$0.id] == nil }) { variant in
-        renderableSymbolVariantView(
-          for: variant.symbol,
-          context: variant.context,
-          isHighlighted: highlightedRenderSymbolIDs.contains(variant.symbol.id),
-        )
-        .tag(SnapshotRenderSymbolKey.generatedVariant(variant.symbol.id, variant.bucket))
-      }
-      ForEach(pinnedSymbols.filter { pictures?.pictures[.pinned($0.id)] == nil }) { pinnedSymbol in
-        renderablePinnedSymbolView(
-          for: pinnedSymbol,
-          isHighlighted: highlightedSymbolIDs.contains(pinnedSymbol.id),
-        )
-        .tag(SnapshotRenderSymbolKey.pinned(pinnedSymbol.id))
+      ForEach(canvasSymbols) { item in
+        content(for: item, highlighted: highlightedRenderSymbolIDs).tag(item.tag)
       }
     }
     .frame(width: size.width, height: size.height)
@@ -1089,53 +1123,26 @@ struct SnapshotPlacementCanvasView: View {
     return drawing.key(for: entry)
   }
 
-  @ViewBuilder
-  private func renderableSymbolVariantView(
-    for symbol: Symbol,
-    context: SymbolPlacementContext,
-    isHighlighted: Bool,
-  ) -> some View {
-    if isHighlighted {
-      symbol.makeView(context: context)
-        .overlay {
-          RoundedRectangle(cornerRadius: 6, style: .continuous)
-            .stroke(Color.accentColor.opacity(0.9), lineWidth: 2)
-            .padding(1)
-        }
-    } else {
-      symbol.makeView(context: context)
+  private func content(for item: SnapshotLayerDrawing.CanvasSymbol, highlighted ids: Set<UUID>) -> AnyView {
+    switch item.id {
+    case let .generated(id):
+      return highlighted(drawing.symbols[item.index].makeView(), when: ids.contains(id))
+    case let .generatedVariant(id, _):
+      let variant = drawing.variants[item.index]
+      return highlighted(variant.symbol.makeView(context: variant.context), when: ids.contains(id))
+    case let .pinned(id):
+      return highlighted(drawing.pinnedSymbols[item.index].makeView(), when: highlightedSymbolIDs.contains(id))
     }
   }
 
-  @ViewBuilder
-  private func renderableSymbolView(for symbol: Symbol, isHighlighted: Bool) -> some View {
-    if isHighlighted {
-      symbol.makeView()
-        .overlay {
-          RoundedRectangle(cornerRadius: 6, style: .continuous)
-            .stroke(Color.accentColor.opacity(0.9), lineWidth: 2)
-            .padding(1)
-        }
-    } else {
-      symbol.makeView()
-    }
-  }
+  private func highlighted(_ content: some View, when active: Bool) -> AnyView {
+    guard active else { return AnyView(content) }
 
-  @ViewBuilder
-  private func renderablePinnedSymbolView(
-    for pinnedSymbol: PinnedSymbol,
-    isHighlighted: Bool,
-  ) -> some View {
-    if isHighlighted {
-      pinnedSymbol.makeView()
-        .overlay {
-          RoundedRectangle(cornerRadius: 6, style: .continuous)
-            .stroke(Color.accentColor.opacity(0.9), lineWidth: 2)
-            .padding(1)
-        }
-    } else {
-      pinnedSymbol.makeView()
-    }
+    return AnyView(content.overlay {
+      RoundedRectangle(cornerRadius: 6, style: .continuous)
+        .stroke(Color.accentColor.opacity(0.9), lineWidth: 2)
+        .padding(1)
+    })
   }
 }
 

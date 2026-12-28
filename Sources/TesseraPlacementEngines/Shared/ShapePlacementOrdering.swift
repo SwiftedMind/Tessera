@@ -37,15 +37,23 @@ package enum ShapePlacementOrdering {
     _ elements: [Element],
     renderOrder: (Int, Element) -> RenderOrderKey,
   ) -> [Element] {
-    elements
-      .enumerated()
-      .sorted { lhs, rhs in
-        compare(
-          lhs: renderOrder(lhs.offset, lhs.element),
-          rhs: renderOrder(rhs.offset, rhs.element),
-        )
-      }
-      .map(\.element)
+    guard elements.count > 1 else { return elements }
+
+    // Layout, snapshot assembly and drawing can all receive the same order.
+    // Resolve each key once. If anything moved, sort keys instead of copying
+    // large placement records throughout the sort.
+    var keys: [(index: Int, order: RenderOrderKey)] = []
+    keys.reserveCapacity(elements.count)
+    var sorted = true
+    for (index, element) in elements.enumerated() {
+      let key = renderOrder(index, element)
+      if sorted, let last = keys.last, compare(lhs: key, rhs: last.order) { sorted = false }
+      keys.append((index, key))
+    }
+    guard !sorted else { return elements }
+
+    keys.sort { compare(lhs: $0.order, rhs: $1.order) }
+    return keys.map { elements[$0.index] }
   }
 
   package static func normalized(

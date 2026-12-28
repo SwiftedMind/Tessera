@@ -25,6 +25,16 @@ struct VectorScene {
     }
   }
 
+  /// A view needed only for a journey. An identified drawing can wait until the reader
+  /// encounters a miss. Capture anonymous views at layout time, as for an export.
+  struct DeferredView: Sendable {
+    let source: SnapshotRenderSymbolKey
+    let tint: Color.Resolved?
+    let key: (@MainActor () -> any Hashable & Sendable)?
+    let naturalSize: @MainActor () -> CGSize?
+    let view: @MainActor () -> AnyView
+  }
+
   struct Copy {
     var motif: Int
     /// Index of the placement this copy repeats, or `nil` for a pinned symbol.
@@ -120,7 +130,7 @@ extension VectorScene {
   /// copy around the tile, because nobody knows yet how far each one reaches.
   static func layout(
     of snapshot: TesseraSnapshot, colorScheme: ColorScheme,
-  ) -> (scene: VectorScene, views: [Int: AnyView])? {
+  ) -> (scene: VectorScene, views: [Int: DeferredView])? {
     var recorder = MotifRecorder(colorScheme: colorScheme, isDeferred: true)
     return VectorScene(snapshot, motion: .still, area: nil, isBlended: true, recorder: &recorder)
       .map { ($0, recorder.views) }
@@ -247,8 +257,10 @@ extension VectorScene {
     func copy(of entry: SnapshotRenderEntry) -> Copy? {
       switch entry {
       case let .pinned(pin, _):
-        guard let motif = recorder.motif(for: .pinned(pin.id), tint: nil, view: { AnyView(pin.makeView()) })
-        else { return nil }
+        guard let motif = recorder.motif(
+          for: .pinned(pin.id), tint: nil, artwork: pin.artworkKey, size: pin.artworkNaturalSize?(),
+          view: { AnyView(pin.makeView()) },
+        ) else { return nil }
 
         return Copy(
           motif: motif, position: pin.resolvedPosition(in: size), rotation: pin.rotation.radians,
@@ -265,10 +277,17 @@ extension VectorScene {
         } else if let bucket = drawing.variantBucket(for: placement) {
           let key = SnapshotRenderSymbolKey.generatedVariant(symbol.id, bucket)
           motif = variants[key].flatMap { variant in
-            recorder.motif(for: key, tint: placement.tint) { AnyView(symbol.makeView(context: variant.context)) }
+            let context = variant.context
+            return recorder.motif(
+              for: key, tint: placement.tint, artwork: symbol.key(for: context),
+              size: symbol.artworkNaturalSize?(context),
+            ) { AnyView(symbol.makeView(context: context)) }
           }
         } else {
-          motif = recorder.motif(for: .generated(symbol.id), tint: placement.tint) { AnyView(symbol.makeView()) }
+          motif = recorder.motif(
+            for: .generated(symbol.id), tint: placement.tint, artwork: symbol.key(for: .init()),
+            size: symbol.artworkNaturalSize?(.init()),
+          ) { AnyView(symbol.makeView()) }
         }
         guard let motif else { return nil }
 
@@ -321,6 +340,15 @@ extension VectorScene {
   }
 }
 
+@MainActor
+private extension TesseraSymbol {
+  func key(for context: SymbolPlacementContext) -> (@MainActor () -> any Hashable & Sendable)? {
+    guard let artworkKey else { return nil }
+
+    return { artworkKey(context) }
+  }
+}
+
 /// Records each distinct motif once per export.
 @MainActor
 private struct MotifRecorder {
@@ -332,7 +360,7 @@ private struct MotifRecorder {
   let colorScheme: ColorScheme
   /// Keeps views for later instead of recording them.
   var isDeferred = false
-  private(set) var views: [Int: AnyView] = [:]
+  private(set) var views: [Int: VectorScene.DeferredView] = [:]
   private(set) var motifs: [VectorScene.Motif] = []
   /// What each motif paints, for skipping copies outside the tile.
   private(set) var bounds: [CGRect] = []
@@ -348,18 +376,28 @@ private struct MotifRecorder {
   mutating func motif(
     for source: SnapshotRenderSymbolKey,
     tint: Color.Resolved?,
-    view: () -> AnyView,
+    artwork: @autoclosure () -> (@MainActor () -> any Hashable & Sendable)?,
+    size: @autoclosure @escaping @MainActor () -> CGSize?,
+    view: @escaping @MainActor () -> AnyView,
   ) -> Int? {
     let key = Key(source: source, tint: tint)
     if let known = recorded[key] { return known }
 
-    let content = view()
+    lazy var content = view()
     var index: Int?
     if isDeferred {
       motifs.append(.graphic(VectorGraphic(size: .zero, elements: [])))
       bounds.append(CGRect(x: -1e6, y: -1e6, width: 2e6, height: 2e6))
       index = motifs.count - 1
-      views[motifs.count - 1] = AnyView(content.placementTint(tint))
+      let identity = artwork()
+      let build: @MainActor () -> AnyView
+      if identity == nil {
+        let captured = AnyView(content.placementTint(tint))
+        build = { captured }
+      } else {
+        build = { AnyView(view().placementTint(tint)) }
+      }
+      views[motifs.count - 1] = .init(source: source, tint: tint, key: identity, naturalSize: size, view: build)
     } else if let graphic = ArtworkRecorder.record(content, colorScheme: colorScheme) {
       index = motif(for: graphic, tint: tint)
     } else if let picture = ArtworkRecorder.picture(of: content.placementTint(tint), colorScheme: colorScheme) {

@@ -86,7 +86,7 @@ package extension ShapePlacementEngine {
   }
 
   /// Describes a symbol that must appear at a fixed position.
-  struct PinnedSymbolDescriptor: Sendable {
+  struct PinnedSymbolDescriptor: Hashable, Sendable {
     /// The unique identifier for the symbol.
     package var id: UUID
     /// The fixed position within the tile.

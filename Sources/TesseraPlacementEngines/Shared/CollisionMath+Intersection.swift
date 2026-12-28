@@ -389,11 +389,22 @@ package extension CollisionMath {
     let resolvedBuffer = max(buffer, 0)
     let absScaleA = abs(basisA.scale)
 
-    for polygonA in localPolygonsA where polygonA.points.isEmpty == false {
+    // Traverse pieces, axes and points by index. Iterators dominate dense placement in Debug.
+    var indexA = 0
+    while indexA < localPolygonsA.count {
+      let polygonA = localPolygonsA[indexA]
+      indexA += 1
+      guard !polygonA.points.isEmpty else { continue }
+
       let centerA = basisA.apply(to: polygonA.localCenter)
       let radiusA = polygonA.localBoundingRadius * absScaleA + resolvedBuffer
 
-      for polygonB in worldPolygonsB where polygonB.worldPoints.isEmpty == false {
+      var indexB = 0
+      while indexB < worldPolygonsB.count {
+        let polygonB = worldPolygonsB[indexB]
+        indexB += 1
+        guard !polygonB.worldPoints.isEmpty else { continue }
+
         let centerBX = polygonB.worldCenter.x + offsetB.x
         let centerBY = polygonB.worldCenter.y + offsetB.y
         let deltaX = centerA.x - centerBX
@@ -416,6 +427,45 @@ package extension CollisionMath {
     return false
   }
 
+  /// A polygon's projection can only grow as we include more vertices. Two vertices spaced apart in
+  /// the list often prove overlap on this axis. If they miss, only the full range can prove separation.
+  ///
+  /// Callers must exclude empty pieces.
+  private static func projectionOverlaps(
+    _ points: [CGPoint],
+    axis: CGVector,
+    scale: CGFloat = 1,
+    translation: CGFloat,
+    lower: CGFloat,
+    upper: CGFloat,
+    buffer: CGFloat,
+  ) -> Bool {
+    let firstProjection = dot(points[0], axis)
+
+    // For triangles this shortcut would save at most one projection.
+    if points.count > 3 {
+      let acrossProjection = dot(points[points.count / 2], axis)
+      let start = firstProjection * scale + translation, end = acrossProjection * scale + translation
+      if min(start, end) <= upper + buffer, max(start, end) + buffer >= lower { return true }
+    }
+
+    // Match a full scan even if the first projection is non-finite.
+    let limit = CGFloat.greatestFiniteMagnitude
+    var minimum = firstProjection < limit ? firstProjection : limit
+    var maximum = firstProjection > -limit ? firstProjection : -limit
+
+    var index = 1
+    while index < points.count {
+      let value = dot(points[index], axis)
+      if value < minimum { minimum = value }
+      if value > maximum { maximum = value }
+      index += 1
+    }
+    let low = (scale >= 0 ? minimum : maximum) * scale + translation
+    let high = (scale >= 0 ? maximum : minimum) * scale + translation
+    return !(upper + buffer < low || high + buffer < lower)
+  }
+
   /// Fast zero-trig, zero-allocation SAT test between one local convex polygon and one cached world polygon.
   static func localPolygonIntersectsWorldPolygon(
     _ polygonA: CollisionPolygon,
@@ -429,11 +479,13 @@ package extension CollisionMath {
     guard pointsA.isEmpty == false, pointsB.isEmpty == false else { return false }
 
     // 1. Test A's axes (A's projection is O(1) from localAxisProjections).
-    for axisIndex in polygonA.localUnitAxes.indices {
+    var axisIndex = 0
+    while axisIndex < polygonA.localUnitAxes.count {
       let localAxisA = polygonA.localUnitAxes[axisIndex]
       let worldAxis = rotate(localAxisA, cosine: basisA.cosine, sine: basisA.sine)
       let posProjA = dot(basisA.position, worldAxis)
       let localRangeA = polygonA.localAxisProjections[axisIndex]
+      axisIndex += 1
 
       let minA: CGFloat
       let maxA: CGFloat
@@ -445,63 +497,27 @@ package extension CollisionMath {
         maxA = localRangeA.min * basisA.scale + posProjA
       }
 
-      let offsetProjB = dot(offsetB, worldAxis)
-      var minB = CGFloat.greatestFiniteMagnitude
-      var maxB = -CGFloat.greatestFiniteMagnitude
-      for point in pointsB {
-        let proj = point.x * worldAxis.dx + point.y * worldAxis.dy
-        if proj < minB {
-          minB = proj
-        }
-        if proj > maxB {
-          maxB = proj
-        }
-      }
-      minB += offsetProjB
-      maxB += offsetProjB
-
-      if maxA + buffer < minB || maxB + buffer < minA {
-        return false
-      }
+      guard projectionOverlaps(
+        pointsB, axis: worldAxis, translation: dot(offsetB, worldAxis), lower: minA, upper: maxA, buffer: buffer,
+      ) else { return false }
     }
 
     // 2. Test B's axes (B's projection is O(1) from worldAxisProjections).
-    for axisIndex in worldPolygonB.worldUnitAxes.indices {
+    axisIndex = 0
+    while axisIndex < worldPolygonB.worldUnitAxes.count {
       let worldAxisB = worldPolygonB.worldUnitAxes[axisIndex]
       let offsetProjB = dot(offsetB, worldAxisB)
       let rangeB = worldPolygonB.worldAxisProjections[axisIndex]
+      axisIndex += 1
       let minB = rangeB.min + offsetProjB
       let maxB = rangeB.max + offsetProjB
 
       // Inverse-rotate worldAxisB into A's local space.
       let axisInLocalA = rotate(worldAxisB, cosine: basisA.cosine, sine: -basisA.sine)
-      let posProjA = dot(basisA.position, worldAxisB)
-
-      var localMinA = CGFloat.greatestFiniteMagnitude
-      var localMaxA = -CGFloat.greatestFiniteMagnitude
-      for point in pointsA {
-        let proj = point.x * axisInLocalA.dx + point.y * axisInLocalA.dy
-        if proj < localMinA {
-          localMinA = proj
-        }
-        if proj > localMaxA {
-          localMaxA = proj
-        }
-      }
-
-      let minA: CGFloat
-      let maxA: CGFloat
-      if basisA.scale >= 0 {
-        minA = localMinA * basisA.scale + posProjA
-        maxA = localMaxA * basisA.scale + posProjA
-      } else {
-        minA = localMaxA * basisA.scale + posProjA
-        maxA = localMinA * basisA.scale + posProjA
-      }
-
-      if maxA + buffer < minB || maxB + buffer < minA {
-        return false
-      }
+      guard projectionOverlaps(
+        pointsA, axis: axisInLocalA, scale: basisA.scale, translation: dot(basisA.position, worldAxisB),
+        lower: minB, upper: maxB, buffer: buffer,
+      ) else { return false }
     }
 
     return true
@@ -562,55 +578,25 @@ package extension CollisionMath {
     let pointsB = worldPolygon.worldPoints
     guard pointsB.isEmpty == false else { return false }
 
-    // Axis 1: OBB X axis
-    do {
-      let centerProj = dot(obbCenter, axisX)
-      let minA = centerProj - halfWidth
-      let maxA = centerProj + halfWidth
-      let offsetProjB = dot(offsetB, axisX)
-      var minB = CGFloat.greatestFiniteMagnitude
-      var maxB = -CGFloat.greatestFiniteMagnitude
-      for point in pointsB {
-        let proj = point.x * axisX.dx + point.y * axisX.dy
-        if proj < minB {
-          minB = proj
-        }
-        if proj > maxB {
-          maxB = proj
-        }
-      }
-      if maxA + buffer < minB + offsetProjB || maxB + offsetProjB + buffer < minA {
-        return false
-      }
-    }
+    let x = dot(obbCenter, axisX)
+    guard projectionOverlaps(
+      pointsB, axis: axisX, translation: dot(offsetB, axisX), lower: x - halfWidth, upper: x + halfWidth,
+      buffer: buffer,
+    ) else { return false }
 
-    // Axis 2: OBB Y axis
-    do {
-      let centerProj = dot(obbCenter, axisY)
-      let minA = centerProj - halfHeight
-      let maxA = centerProj + halfHeight
-      let offsetProjB = dot(offsetB, axisY)
-      var minB = CGFloat.greatestFiniteMagnitude
-      var maxB = -CGFloat.greatestFiniteMagnitude
-      for point in pointsB {
-        let proj = point.x * axisY.dx + point.y * axisY.dy
-        if proj < minB {
-          minB = proj
-        }
-        if proj > maxB {
-          maxB = proj
-        }
-      }
-      if maxA + buffer < minB + offsetProjB || maxB + offsetProjB + buffer < minA {
-        return false
-      }
-    }
+    let y = dot(obbCenter, axisY)
+    guard projectionOverlaps(
+      pointsB, axis: axisY, translation: dot(offsetB, axisY), lower: y - halfHeight, upper: y + halfHeight,
+      buffer: buffer,
+    ) else { return false }
 
     // Polygon axes (O(1) for both OBB and cached world polygon!)
-    for axisIndex in worldPolygon.worldUnitAxes.indices {
+    var axisIndex = 0
+    while axisIndex < worldPolygon.worldUnitAxes.count {
       let axis = worldPolygon.worldUnitAxes[axisIndex]
       let offsetProjB = dot(offsetB, axis)
       let rangeB = worldPolygon.worldAxisProjections[axisIndex]
+      axisIndex += 1
       let minB = rangeB.min + offsetProjB
       let maxB = rangeB.max + offsetProjB
 
@@ -682,11 +668,13 @@ package extension CollisionMath {
     let pointsA = polygonA.points
 
     // 1. Test A's axes (O(1) for both A and OBB!).
-    for axisIndex in polygonA.localUnitAxes.indices {
+    var axisIndex = 0
+    while axisIndex < polygonA.localUnitAxes.count {
       let localAxisA = polygonA.localUnitAxes[axisIndex]
       let worldAxis = rotate(localAxisA, cosine: basisA.cosine, sine: basisA.sine)
       let posProjA = dot(basisA.position, worldAxis)
       let localRangeA = polygonA.localAxisProjections[axisIndex]
+      axisIndex += 1
 
       let minA: CGFloat
       let maxA: CGFloat
@@ -707,36 +695,15 @@ package extension CollisionMath {
     }
 
     // 2. Test OBB X and Y axes.
-    for (obbAxis, obbHalfExtent) in [(axisX, halfWidth), (axisY, halfHeight)] {
-      let axisInLocalA = rotate(obbAxis, cosine: basisA.cosine, sine: -basisA.sine)
-      let posProjA = dot(basisA.position, obbAxis)
-      var localMinA = CGFloat.greatestFiniteMagnitude
-      var localMaxA = -CGFloat.greatestFiniteMagnitude
-      for point in pointsA {
-        let proj = point.x * axisInLocalA.dx + point.y * axisInLocalA.dy
-        if proj < localMinA {
-          localMinA = proj
-        }
-        if proj > localMaxA {
-          localMaxA = proj
-        }
-      }
-      let minA: CGFloat
-      let maxA: CGFloat
-      if basisA.scale >= 0 {
-        minA = localMinA * basisA.scale + posProjA
-        maxA = localMaxA * basisA.scale + posProjA
-      } else {
-        minA = localMaxA * basisA.scale + posProjA
-        maxA = localMinA * basisA.scale + posProjA
-      }
-      let centerProjB = dot(obbCenter, obbAxis)
-      if maxA + buffer < centerProjB - obbHalfExtent || centerProjB + obbHalfExtent + buffer < minA {
-        return false
-      }
+    func crosses(_ axis: CGVector, _ halfExtent: CGFloat) -> Bool {
+      let axisInLocalA = rotate(axis, cosine: basisA.cosine, sine: -basisA.sine)
+      let center = dot(obbCenter, axis)
+      return projectionOverlaps(
+        pointsA, axis: axisInLocalA, scale: basisA.scale, translation: dot(basisA.position, axis),
+        lower: center - halfExtent, upper: center + halfExtent, buffer: buffer,
+      )
     }
-
-    return true
+    return crosses(axisX, halfWidth) && crosses(axisY, halfHeight)
   }
 
   /// Checks whether `(queryX, queryY)` is inside a convex polygon or within `sqrt(radiusSquared)` of any edge.

@@ -14,6 +14,9 @@ struct LayerPictures {
     /// The area the picture covers around the shape's center, with room for artwork that reaches past its frame.
     let frame: CGRect
     let pixelsPerPoint: CGFloat
+    /// Only a ready image replaces the layout of an Image view. A recorded view already
+    /// includes its own opacity and padding.
+    var imageOpacity: Double?
   }
 
   var pictures: [SnapshotRenderSymbolKey: Picture] = [:]
@@ -65,6 +68,35 @@ struct LayerPictures {
   mutating func forget(_ key: SnapshotRenderSymbolKey) {
     pictures[key] = nil
     variants[key] = nil
+  }
+}
+
+private extension TesseraSymbolImage {
+  func picture(at scale: CGFloat, displayScale: CGFloat) -> LayerPictures.Picture? {
+    guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
+          (0...1).contains(opacity) else { return nil }
+
+    // Match Image.resizable().frame(...). SwiftUI snaps the extent to the display
+    // pixel grid after positioning the unsnapped frame around the symbol's center.
+    let pixel = 1 / displayScale
+    func snapped(_ length: CGFloat) -> CGFloat { floor((length + 0.5 * pixel) / pixel) * pixel }
+    let extent = CGSize(width: snapped(size.width), height: snapped(size.height))
+    guard extent.width > 0, extent.height > 0, extent.width.isFinite, extent.height.isFinite else { return nil }
+
+    // SwiftUI stores a view's opacity at half precision before composing it with the
+    // placement's opacity. Keep that rounding step for partially transparent copies.
+    #if arch(arm64)
+    let alpha = Double(Float16(Float(opacity)))
+    #else
+    guard opacity == 1 else { return nil }
+
+    let alpha = opacity
+    #endif
+
+    return LayerPictures.Picture(
+      image: image, size: size, frame: CGRect(origin: .zero, size: extent),
+      pixelsPerPoint: scale, imageOpacity: alpha,
+    )
   }
 }
 
@@ -387,8 +419,47 @@ private extension LayerPictures {
   var bytes: Int { pictures.values.reduce(0) { $0 + $1.image.bytesPerRow * $1.image.height } }
 }
 
-private extension SnapshotRenderModel {
-  var drawings: [(layer: LivePictureStore.Layer, drawing: SnapshotLayerDrawing)] {
+extension SnapshotRenderModel {
+  /// One layer can use both images and views. Resolve only the variants this canvas draws,
+  /// including the actual pin overlay. Never reuse a key across two different layers.
+  @MainActor
+  func symbolImages(at scale: CGFloat, displayScale: CGFloat) -> [LivePictureStore.Layer: LayerPictures] {
+    var result: [LivePictureStore.Layer: LayerPictures] = [:]
+    for (layer, drawing) in drawings {
+      var pictures = LayerPictures()
+      // GraphicsContext applies non-normal blending differently to an image and a
+      // resolved symbol. A key shared by several placements has to work for all of them.
+      var blended: Set<SnapshotRenderSymbolKey> = []
+      for entry in drawing.entries {
+        if case let .generated(placement, _) = entry, placement.blendMode != .normal {
+          blended.insert(drawing.key(for: entry))
+        }
+      }
+      for item in drawing.canvasSymbols where !blended.contains(item.id) {
+        let image: TesseraSymbolImage?
+        switch item.id {
+        case .generated:
+          // A vector can change continuously per placement, independently of view variants.
+          let symbol = drawing.symbols[item.index]
+          guard !symbol.hasVectorGraphic else { continue }
+
+          image = symbol.imageProvider?(.init(), scale)
+        case .generatedVariant:
+          let variant = drawing.variants[item.index]
+          image = variant.symbol.imageProvider?(variant.context, scale)
+        case .pinned:
+          image = drawing.pinnedSymbols[item.index].imageProvider?(scale)
+        }
+        if let image {
+          pictures.pictures[item.id] = image.picture(at: scale, displayScale: displayScale)
+        }
+      }
+      if !pictures.pictures.isEmpty { result[layer] = pictures }
+    }
+    return result
+  }
+
+  fileprivate var drawings: [(layer: LivePictureStore.Layer, drawing: SnapshotLayerDrawing)] {
     [(.base, baseDrawing)]
       + additionalLayers.map { (.additional($0.id), $0.drawing) }
       + mosaics.map { (.mosaic($0.id), $0.drawing) }

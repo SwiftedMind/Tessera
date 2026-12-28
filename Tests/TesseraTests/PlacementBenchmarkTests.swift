@@ -37,6 +37,36 @@ struct PlacementBenchmarkTests {
     }
   }
 
+  /// Run in isolation with TESSERA_COLLISION_BENCHMARK=1. Use the same build configuration and compare medians.
+  @Test(.enabled(if: ProcessInfo.processInfo.environment["TESSERA_COLLISION_BENCHMARK"] == "1"))
+  func `Benchmark Scatter with six convex cutouts`() {
+    let profiles = [(6, 56.0, 62.0), (14, 71, 33), (13, 38, 19), (14, 17, 8), (9, 33, 30), (11, 31, 33)]
+    let symbols = profiles.enumerated().map { index, profile in
+      let (count, width, height) = profile
+      let points = (0..<count).map { vertex in
+        let angle = Double(vertex) * 2 * .pi / Double(count)
+        return CGPoint(x: cos(angle) * width / 2, y: sin(angle) * height / 2)
+      }
+      return makeSymbol(idSeed: UInt8(index + 1), weight: index < 3 ? 2 : 1, shape: .centeredPolygon(points: points))
+    }
+    let config = PlacementModel.Organic(
+      seed: 319, minimumSpacing: 5.2, density: 0.87, maximumSymbolCount: 2500, fillStrategy: .dense,
+    )
+    for run in 1...5 {
+      var generator = SeededGenerator(seed: config.seed)
+      let diagnostics = ShapePlacementCollision.Diagnostics()
+      let start = ContinuousClock.now
+      let placed = OrganicShapePlacementEngine.placeSymbolDescriptors(
+        in: CGSize(width: 768, height: 768), symbolDescriptors: symbols, pinnedSymbolDescriptors: [],
+        edgeBehavior: .seamlessWrapping, configuration: config, randomGenerator: &generator, diagnostics: diagnostics,
+      )
+      let elapsed = start.duration(to: .now)
+      #expect(!placed.isEmpty)
+      #expect(diagnostics.polygonChecks > 0)
+      print("[BENCH] Scatter", run, elapsed, "placed", placed.count, "polygon checks", diagnostics.polygonChecks)
+    }
+  }
+
   private func runWallpaperWithPinnedLogo() -> (count: Int, areaFraction: Double) {
     let size = CGSize(width: 1080, height: 1920)
     let symbols = [

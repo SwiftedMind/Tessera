@@ -220,6 +220,90 @@ struct PatternTravelTests {
   }
 
   @Test
+  func `Cancelled scenes leave every drawing available for a later edit`() async throws {
+    let flowers = (0..<12).map { AnyView(Flower(color: Color(hue: Double($0) / 12, saturation: 0.9, brightness: 1))) }
+    let sheet = try await snapshot(flowers, columns: 4, rows: 3)
+    let obsolete = Task { await reader.scene(of: sheet) }
+    obsolete.cancel()
+    #expect(await obsolete.value == nil)
+    #expect(reader.readingCount == 0)
+
+    let ready = try #require(await reader.scene(of: sheet))
+    #expect(ready.shapeCount == flowers.count)
+    #expect(reader.readingCount == flowers.count)
+    #expect(await reader.scene(of: sheet) == ready)
+    #expect(reader.readingCount == flowers.count)
+  }
+
+  @Test
+  func `Remembering an outline never displaces a scene still on screen`() async throws {
+    let first = try await snapshot([flower], columns: 2)
+    let second = try await snapshot([moon], columns: 2)
+    let petals = try #require(await reader.scene(of: first))
+    let crescent = try #require(await reader.scene(of: second))
+    let size = try #require(petals.bodies.first?.artwork.estimatedBytes)
+    let other = try #require(crescent.bodies.first?.artwork.estimatedBytes)
+    let small = TravelReader(capacity: 20, byteLimit: max(size, other))
+
+    let visible = try #require(await small.scene(of: first))
+    #expect(await small.scene(of: first) == petals)
+    #expect(small.readingCount == 1)
+    #expect(await small.scene(of: second) == crescent)
+    #expect(await small.scene(of: first) == visible)
+    #expect(small.readingCount == 3)
+    #expect(visible == petals)
+
+    let tiny = TravelReader(capacity: 20, byteLimit: 1)
+    #expect(await tiny.scene(of: first) == petals)
+    #expect(await tiny.scene(of: first) == petals)
+    #expect(tiny.readingCount == 2)
+  }
+
+  @Test
+  func `Journeys share identified drawings but check appearance, pins and each resolved variant`() async throws {
+    let id = UUID()
+    var built: [Int] = [], pins = 0
+    func makeSnapshot(blue: Bool) async throws -> TesseraSnapshot {
+      let shape = TesseraSymbol(id: id, collisionShape: .circle(center: .zero, radius: 11),
+                                variantCount: 3) { context in
+        let _ = built.append(context.variantIndex)
+        let side = Double(16 + context.variantIndex)
+        Rectangle().fill(blue && context.variantIndex == 1 ? .blue : .red).frame(width: side, height: side)
+      }.cachingArtwork { $0.variantIndex + (blue && $0.variantIndex == 1 ? 100 : 0) }
+      let pin = TesseraPinnedSymbol(id: id, position: .centered(), collisionShape: .circle(center: .zero, radius: 8)) {
+        let _ = pins += 1
+        Circle().fill(.primary).frame(width: 21.75, height: 25.875)
+      }.cachingArtwork(naturalSize: { CGSize(width: 21.75, height: 25.875) }) { 0 }
+      let pattern = Pattern(symbols: [shape], placement: .grid(columns: 3, rows: 3, seed: 11))
+      return try await TesseraRenderer(pattern).makeSnapshot(
+        mode: .tile(size: CGSize(width: 128, height: 128)), seed: .fixed(11), pinnedSymbols: [pin],
+      )
+    }
+
+    let red = try await makeSnapshot(blue: false), blue = try await makeSnapshot(blue: true)
+    built = []
+    pins = 0
+    let first = try #require(await reader.scene(of: red))
+    // The pinned dot occupies the middle grid cell.
+    #expect(first.shapeCount == 9)
+    #expect(built.sorted() == [0, 1, 2])
+    #expect(pins == 1)
+    built = []
+    #expect(await reader.scene(of: red) == first)
+    #expect(built.isEmpty)
+    #expect(pins == 1)
+    let changed = try #require(await reader.scene(of: blue))
+    #expect(changed != first)
+    #expect(built == [1])
+    #expect(pins == 1)
+    let dark = try #require(await reader.scene(of: blue, colorScheme: .dark))
+    #expect(dark != changed)
+    #expect(pins == 2)
+    #expect(await reader.scene(of: red) == first)
+    #expect(await TravelReader().scene(of: blue, colorScheme: .dark) == dark)
+  }
+
+  @Test
   func `Drawings are read once, and fixed artwork is refused`() async throws {
     let first = try await snapshot([flower, moon], columns: 3)
     _ = await reader.scene(of: first)
@@ -365,6 +449,24 @@ struct PatternTravelTests {
     let disc = AnyView(Circle().fill(.pink).frame(width: 40, height: 40))
     let filling = try await self.travel(snapshot([disc], columns: 3), new).interrupted(at: 0.5)
     #expect(filling.bodies.allSatisfy { $0.artwork.turns == 1 })
+  }
+
+  @Test
+  func `A turn can exchange whole pieces when the inks that meet stay in order`() {
+    func square(_ center: Double, red: Bool) -> TravelArtwork.Part {
+      let left = center - 0.1, right = center + 0.1
+      return .init(rings: [[.init(left, -0.1), .init(right, -0.1), .init(right, 0.1), .init(left, 0.1)]],
+                   color: red ? .init(1, 0, 0, 1) : .init(0, 0, 1, 1))
+    }
+
+    let left = square(-0.45, red: true), right = square(0.45, red: true)
+    func turns(_ parts: [TravelArtwork.Part]) -> Int {
+      TravelArtwork(radius: 1, parts: parts).turns
+    }
+    let blueLeft = square(-0.55, red: false), blueRight = square(0.55, red: false)
+    #expect(turns([left, blueLeft, right, blueRight]) == 2)
+    #expect(turns([left, blueLeft, blueRight, right]) == 1)
+    #expect(turns([left, square(-0.8, red: false), square(0.8, red: false), right]) == 2)
   }
 
   @Test
